@@ -23,12 +23,20 @@ import java.time.Instant;
 /// - 分页查询使用继承的 `page()` / `pageAll()`，同样默认过滤
 ///
 /// 注意：直接调用 Panache 的 `find("...")` 或原生 SQL 不会自动带上过滤条件，
-/// 需要自行追加 `deleted = false`。
+/// 需要自行追加 `deleted = false`；通过 [BaseRepository] 的 `Conditions` 条件查询
+/// 与单字段便捷方法则会自动叠加过滤。
 ///
 /// @param <T> 软删除实体类型
 public abstract class SoftDeleteRepository<T extends SoftDeleteEntity> extends BaseRepository<T> {
 
     private static final String ACTIVE_CONDITION = "deleted = false";
+
+    /// 默认过滤已删除数据，对 `Conditions` 条件查询与单字段便捷查询同样生效
+    /// （`list` / `findFirst` / `findOne` / `count` / `exists` / `page` / `*By`）。
+    @Override
+    protected Conditions baseConditions() {
+        return Conditions.empty().eq("deleted", false);
+    }
 
     @Override
     public PanacheQuery<T> findAll() {

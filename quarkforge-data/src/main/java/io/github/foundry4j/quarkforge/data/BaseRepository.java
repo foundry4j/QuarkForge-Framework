@@ -27,6 +27,8 @@ import java.util.Optional;
 /// - `requireById`：查不到即抛 `NOT_FOUND` 业务异常，省去判空样板代码
 /// - 单字段便捷查询（`findFirstBy` / `findBy` / `listBy` / `countBy` / `existsBy` /
 ///   `pageBy` / `requireBy` / `deleteBy` / `save`），字段名经 JPA 元模型校验
+/// - 组合条件查询（`list` / `findFirst` / `findOne` / `count` / `exists` / `page`），
+///   接受 [Conditions] 动态条件；子类可覆写 [baseConditions] 追加默认过滤
 ///
 /// 用法：
 ///
@@ -56,61 +58,128 @@ public abstract class BaseRepository<T> implements PanacheRepositoryBase<T, Long
         return page(findAll(), page, size);
     }
 
+    /// ## 查询条件
+    /// 子类可追加默认过滤条件，它会被 AND 叠加到本类的每次条件查询上，
+    /// 例如软删除仓储的 `deleted = false`（见 [SoftDeleteRepository]）。
+    protected Conditions baseConditions() {
+        return Conditions.empty();
+    }
+
+    /// 按条件列出全部记录。
+    public List<T> list(Conditions conditions) {
+        return list(conditions, null);
+    }
+
+    /// 按条件列出全部记录并按 [sort] 排序。
+    public List<T> list(Conditions conditions, Sort sort) {
+        Conditions merged = merged(conditions);
+        if (merged.isEmpty()) {
+            return (sort == null ? findAll() : findAll(sort)).list();
+        }
+        Conditions.RenderedQuery query = merged.render(this::validateField);
+        PanacheQuery<T> panacheQuery = sort == null
+                ? find(query.jpql(), query.params())
+                : find(query.jpql(), sort, query.params());
+        return panacheQuery.list();
+    }
+
+    /// 按条件取第一条，无匹配返回空。
+    public Optional<T> findFirst(Conditions conditions) {
+        Conditions merged = merged(conditions);
+        if (merged.isEmpty()) {
+            return findAll().firstResultOptional();
+        }
+        Conditions.RenderedQuery query = merged.render(this::validateField);
+        return find(query.jpql(), query.params()).firstResultOptional();
+    }
+
+    /// 按条件取唯一记录，无匹配返回空；多于一条时抛 `NonUniqueResultException`。
+    public Optional<T> findOne(Conditions conditions) {
+        Conditions merged = merged(conditions);
+        if (merged.isEmpty()) {
+            return findAll().singleResultOptional();
+        }
+        Conditions.RenderedQuery query = merged.render(this::validateField);
+        return find(query.jpql(), query.params()).singleResultOptional();
+    }
+
+    /// 按条件统计记录数。
+    public long count(Conditions conditions) {
+        Conditions merged = merged(conditions);
+        if (merged.isEmpty()) {
+            return count();
+        }
+        Conditions.RenderedQuery query = merged.render(this::validateField);
+        return count(query.jpql(), query.params());
+    }
+
+    /// 按条件判断是否存在记录。
+    public boolean exists(Conditions conditions) {
+        return count(conditions) > 0;
+    }
+
+    /// 按条件偏移分页（page 从 1 开始）。
+    public PageResult<T> page(Conditions conditions, int page, int size) {
+        return page(conditions, page, size, null);
+    }
+
+    /// 按条件偏移分页并按 [sort] 排序。
+    public PageResult<T> page(Conditions conditions, int page, int size, Sort sort) {
+        Conditions merged = merged(conditions);
+        if (merged.isEmpty()) {
+            return page(sort == null ? findAll() : findAll(sort), page, size);
+        }
+        Conditions.RenderedQuery query = merged.render(this::validateField);
+        PanacheQuery<T> panacheQuery = sort == null
+                ? find(query.jpql(), query.params())
+                : find(query.jpql(), sort, query.params());
+        return page(panacheQuery, page, size);
+    }
+
     /// ## 单字段便捷查询
     ///
     /// 用「实体字段名 + 值」做精确匹配，省去每个仓库手写 `find("field = ?1", value)` 的样板。
-    /// 字段名经 JPA 元模型校验（[validateField]），非法字段抛出 `40000`，
-    /// 避免把请求参数直接拼进 SQL；`null` 值按 SQL 语义不会命中（判空请用后续的 `Conditions`）。
+    /// 字段名经 JPA 元模型校验（[validateField]），非法字段抛出 `40000`；
+    /// 需要判空、区间、多选等动态条件时改用 [Conditions]。
 
     /// 取第一条匹配记录，无匹配返回空。
     public Optional<T> findFirstBy(String field, Object value) {
-        validateField(field);
-        return find(field + " = ?1", value).firstResultOptional();
+        return findFirst(Conditions.empty().eq(field, value));
     }
 
     /// 取唯一匹配记录，无匹配返回空；多于一条时抛 `NonUniqueResultException`。
     public Optional<T> findBy(String field, Object value) {
-        validateField(field);
-        return find(field + " = ?1", value).singleResultOptional();
+        return findOne(Conditions.empty().eq(field, value));
     }
 
     /// 列出全部匹配记录。
     public List<T> listBy(String field, Object value) {
-        return listBy(field, value, null);
+        return list(Conditions.empty().eq(field, value));
     }
 
     /// 列出全部匹配记录并按 [sort] 排序。
     public List<T> listBy(String field, Object value, Sort sort) {
-        validateField(field);
-        PanacheQuery<T> query = sort == null
-                ? find(field + " = ?1", value)
-                : find(field + " = ?1", sort, value);
-        return query.list();
+        return list(Conditions.empty().eq(field, value), sort);
     }
 
     /// 统计匹配记录数。
     public long countBy(String field, Object value) {
-        validateField(field);
-        return count(field + " = ?1", value);
+        return count(Conditions.empty().eq(field, value));
     }
 
     /// 是否存在匹配记录。
     public boolean existsBy(String field, Object value) {
-        return countBy(field, value) > 0;
+        return exists(Conditions.empty().eq(field, value));
     }
 
     /// 单条件偏移分页（page 从 1 开始）。
     public PageResult<T> pageBy(String field, Object value, int page, int size) {
-        return pageBy(field, value, page, size, null);
+        return page(Conditions.empty().eq(field, value), page, size);
     }
 
     /// 单条件偏移分页并按 [sort] 排序。
     public PageResult<T> pageBy(String field, Object value, int page, int size, Sort sort) {
-        validateField(field);
-        PanacheQuery<T> query = sort == null
-                ? find(field + " = ?1", value)
-                : find(field + " = ?1", sort, value);
-        return page(query, page, size);
+        return page(Conditions.empty().eq(field, value), page, size, sort);
     }
 
     /// 取唯一匹配记录，不存在时抛 `NOT_FOUND` 业务异常。
@@ -124,8 +193,9 @@ public abstract class BaseRepository<T> implements PanacheRepositoryBase<T, Long
     /// 软删除仓储（[SoftDeleteRepository]）会覆写为批量软删除，仅作用于未删除数据。
     @Transactional
     public boolean deleteBy(String field, Object value) {
-        validateField(field);
-        return delete(field + " = ?1", value) > 0;
+        Conditions.RenderedQuery query = merged(Conditions.empty().eq(field, value))
+                .render(this::validateField);
+        return delete(query.jpql(), query.params()) > 0;
     }
 
     /// 持久化实体并返回：新实体（id 为空）执行 persist，已有 id 执行 merge。
@@ -195,6 +265,13 @@ public abstract class BaseRepository<T> implements PanacheRepositoryBase<T, Long
         return CursorPage.of(records, CursorCodec.encode(lastValue, lastId), true);
     }
 
+    /// 把用户条件与 [baseConditions] 以 AND 合并。
+    private Conditions merged(Conditions conditions) {
+        Conditions merged = Conditions.empty().andAll(baseConditions());
+        merged.andAll(conditions);
+        return merged;
+    }
+
     /// 解析仓储的实体类型，用于校验排序字段。
     @SuppressWarnings("unchecked")
     protected Class<T> entityClass() {
@@ -220,7 +297,7 @@ public abstract class BaseRepository<T> implements PanacheRepositoryBase<T, Long
     /// （Quarkus 会增强实体字节码，字段反射不可靠，因此以元模型为准）。
     protected SingularAttribute<?, ?> resolveAttribute(String field) {
         if (field == null || !field.matches("[A-Za-z][A-Za-z0-9_]*")) {
-            throw new BizException(CommonErrorCode.PARAM_ERROR, "无效的排序字段: " + field);
+            throw new BizException(CommonErrorCode.PARAM_ERROR, "无效的字段: " + field);
         }
         EntityType<?> entityType = getEntityManager().getMetamodel().entity(entityClass());
         Attribute<?, ?> attribute;
@@ -230,7 +307,7 @@ public abstract class BaseRepository<T> implements PanacheRepositoryBase<T, Long
             attribute = null;
         }
         if (!(attribute instanceof SingularAttribute<?, ?> singular) || singular.isAssociation()) {
-            throw new BizException(CommonErrorCode.PARAM_ERROR, "不支持的排序字段: " + field);
+            throw new BizException(CommonErrorCode.PARAM_ERROR, "不支持的字段: " + field);
         }
         return singular;
     }
