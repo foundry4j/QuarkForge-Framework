@@ -29,6 +29,7 @@ import java.util.Optional;
 ///   `pageBy` / `requireBy` / `deleteBy` / `save`），字段名经 JPA 元模型校验
 /// - 组合条件查询（`list` / `findFirst` / `findOne` / `count` / `exists` / `page`），
 ///   接受 [Conditions] 动态条件；子类可覆写 [baseConditions] 追加默认过滤
+/// - 排序字段经 [SafeSort] 校验，避免把请求参数当作 JPQL 片段执行
 ///
 /// 用法：
 ///
@@ -67,7 +68,7 @@ public abstract class BaseRepository<T> implements PanacheRepositoryBase<T, Long
 
     /// 按条件列出全部记录。
     public List<T> list(Conditions conditions) {
-        return list(conditions, null);
+        return list(conditions, (Sort) null);
     }
 
     /// 按条件列出全部记录并按 [sort] 排序。
@@ -120,7 +121,7 @@ public abstract class BaseRepository<T> implements PanacheRepositoryBase<T, Long
 
     /// 按条件偏移分页（page 从 1 开始）。
     public PageResult<T> page(Conditions conditions, int page, int size) {
-        return page(conditions, page, size, null);
+        return page(conditions, page, size, (Sort) null);
     }
 
     /// 按条件偏移分页并按 [sort] 排序。
@@ -134,6 +135,16 @@ public abstract class BaseRepository<T> implements PanacheRepositoryBase<T, Long
                 ? find(query.jpql(), query.params())
                 : find(query.jpql(), sort, query.params());
         return page(panacheQuery, page, size);
+    }
+
+    /// 按条件列出全部记录，排序字段经 [SafeSort] 校验。
+    public List<T> list(Conditions conditions, SafeSort sort) {
+        return list(conditions, sort == null ? null : sort.resolve(this::validateField));
+    }
+
+    /// 按条件偏移分页，排序字段经 [SafeSort] 校验。
+    public PageResult<T> page(Conditions conditions, int page, int size, SafeSort sort) {
+        return page(conditions, page, size, sort == null ? null : sort.resolve(this::validateField));
     }
 
     /// ## 单字段便捷查询
@@ -162,6 +173,11 @@ public abstract class BaseRepository<T> implements PanacheRepositoryBase<T, Long
         return list(Conditions.empty().eq(field, value), sort);
     }
 
+    /// 列出全部匹配记录，排序字段经 [SafeSort] 校验。
+    public List<T> listBy(String field, Object value, SafeSort sort) {
+        return list(Conditions.empty().eq(field, value), sort);
+    }
+
     /// 统计匹配记录数。
     public long countBy(String field, Object value) {
         return count(Conditions.empty().eq(field, value));
@@ -179,6 +195,11 @@ public abstract class BaseRepository<T> implements PanacheRepositoryBase<T, Long
 
     /// 单条件偏移分页并按 [sort] 排序。
     public PageResult<T> pageBy(String field, Object value, int page, int size, Sort sort) {
+        return page(Conditions.empty().eq(field, value), page, size, sort);
+    }
+
+    /// 单条件偏移分页，排序字段经 [SafeSort] 校验。
+    public PageResult<T> pageBy(String field, Object value, int page, int size, SafeSort sort) {
         return page(Conditions.empty().eq(field, value), page, size, sort);
     }
 
@@ -263,6 +284,22 @@ public abstract class BaseRepository<T> implements PanacheRepositoryBase<T, Long
         Object lastId = identifierOf(records.getLast());
         Object lastValue = readSortValue(field, valueType, lastId);
         return CursorPage.of(records, CursorCodec.encode(lastValue, lastId), true);
+    }
+
+    /// 游标分页的 [SafeSort] 重载，排序字段经元模型校验。
+    ///
+    /// 当前游标只编码单个排序列，因此要求 `sort` 至多一列；为空时默认按 `id` 升序。
+    /// 多字段游标分页后续版本提供。
+    public CursorPage<T> findPageAfter(SafeSort sort, String cursor, int size) {
+        if (sort == null || sort.isEmpty()) {
+            return findPageAfter("id", true, cursor, size);
+        }
+        List<SafeSort.Column> columns = sort.columns();
+        if (columns.size() > 1) {
+            throw new BizException(CommonErrorCode.PARAM_ERROR, "游标分页暂只支持单字段排序");
+        }
+        SafeSort.Column column = columns.getFirst();
+        return findPageAfter(column.field(), column.direction() == Sort.Direction.Ascending, cursor, size);
     }
 
     /// 把用户条件与 [baseConditions] 以 AND 合并。
