@@ -1,5 +1,6 @@
 package io.github.foundry4j.quarkforge.web.file;
 
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 
@@ -25,6 +26,80 @@ public interface FileStorage {
 
     /// 按 key 打开文件内容；不存在时返回 `null`。
     InputStream open(String key) throws IOException;
+
+    /// 按 key 打开文件的一段内容（`offset` 起、最多 `length` 字节），用于断点续传。
+    ///
+    /// 默认实现基于 [open] 跳过前缀并限制读取长度；本地文件场景下 `skip` 通常是
+    /// 定位而非逐字节读取。对象存储实现应覆写此方法以使用服务端 Range 请求，
+    /// 避免把前缀也下载下来。
+    ///
+    /// @param offset 起始字节偏移，从 0 开始
+    /// @param length 读取长度；`0` 返回空流
+    /// @return 区间内容流；文件不存在时返回 `null`
+    default InputStream openRange(String key, long offset, long length) throws IOException {
+        if (offset < 0 || length < 0) {
+            throw new IllegalArgumentException("offset/length must not be negative");
+        }
+        InputStream in = open(key);
+        if (in == null) {
+            return null;
+        }
+        if (length == 0) {
+            in.close();
+            return InputStream.nullInputStream();
+        }
+        try {
+            in.skipNBytes(offset);
+        } catch (IOException | RuntimeException e) {
+            in.close();
+            throw e;
+        }
+        class Bounded extends FilterInputStream {
+
+            private long remaining = length;
+
+            Bounded(InputStream source) {
+                super(source);
+            }
+
+            @Override
+            public int read() throws IOException {
+                if (remaining <= 0) {
+                    return -1;
+                }
+                int value = super.read();
+                if (value >= 0) {
+                    remaining--;
+                }
+                return value;
+            }
+
+            @Override
+            public int read(byte[] buffer, int off, int len) throws IOException {
+                if (remaining <= 0) {
+                    return -1;
+                }
+                int read = super.read(buffer, off, (int) Math.min(len, remaining));
+                if (read > 0) {
+                    remaining -= read;
+                }
+                return read;
+            }
+
+            @Override
+            public long skip(long n) throws IOException {
+                long skipped = super.skip(Math.min(n, remaining));
+                remaining -= skipped;
+                return skipped;
+            }
+
+            @Override
+            public int available() throws IOException {
+                return (int) Math.min(super.available(), remaining);
+            }
+        }
+        return new Bounded(in);
+    }
 
     /// 文件是否存在。
     boolean exists(String key);

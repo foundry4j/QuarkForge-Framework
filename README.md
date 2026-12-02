@@ -16,7 +16,7 @@ A modular rapid microservice development framework based on Quarkus, with built-
 |--------|----------------|---------------|
 | `quarkforge-bom` | Version alignment | Single import that locks the Quarkus platform and all framework module versions |
 | `quarkforge-core` | Infrastructure (pure JDK, no framework dependencies) | `Result` unified response body, `ErrorCode` error codes, `BizException`, `PageResult`, `CursorPage`, `Checks` validation, `SnowflakeIdGenerator` |
-| `quarkforge-web` | Web layer | Global exception mapping, automatic response wrapping, `@RawResponse` exemption, access log with traceId, `PageQuery` pagination parameters, file upload/download, API versioning |
+| `quarkforge-web` | Web layer | Global exception mapping, automatic response wrapping, `@RawResponse` exemption, access log with traceId, `PageQuery` pagination parameters, file upload/download with HTTP Range (resumable), API versioning |
 | `quarkforge-gateway` | API gateway | In-process reverse proxy with declarative routes, longest-prefix matching, prefix stripping, timeouts, and unified 502/504 `Result` bodies |
 | `quarkforge-validation` | Parameter validation | Business-oriented Bean Validation annotations: `@Phone`, `@IdCard`, `@BankCard`, `@PasswordStrength`, `@EnumValid` |
 | `quarkforge-data` | Data access | `BaseEntity` (snowflake ID + audit timestamps), `BaseRepository` (offset pagination to `PageResult`, keyset/cursor pagination to `CursorPage`, single-field CRUD conveniences `findBy`/`listBy`/`countBy`/`existsBy`/`pageBy`/`requireBy`/`deleteBy`/`save` with metamodel-validated field names, `Conditions` dynamic query DSL (comparison/like/between/in/null predicates with optional-value variants and `and`/`or` groups), `SafeSort` metamodel-validated multi-column sorting), `TenantEntity` multi-tenant auto-filtering, `SoftDeleteEntity`/`SoftDeleteRepository` soft delete with recycle bin and `delete_version` unique-key support, `VersionedEntity` optimistic locking (`@Version`), `AuditSupport` audit SPI |
@@ -198,7 +198,19 @@ public Response download(@RestPath Long id) {
     FileRecord record = repository.requireById(id);
     return FileDownloads.download(storage, record.key(), record.filename(), record.contentType());
 }
+
+// Resumable download: pass the record size and the Range header to get 206 / 416 handling
+@GET
+@Path("/{id}/content")
+public Response download(@RestPath Long id, @HeaderParam("Range") String range) {
+    FileRecord record = repository.requireById(id);
+    return FileDownloads.download(storage, record.key(), record.filename(),
+            record.contentType(), record.size(), range);
+}
 ```
+
+Range support follows RFC 7233: no header returns `200` with `Accept-Ranges: bytes` and an exact `Content-Length`; a valid single range returns `206` with `Content-Range`; a start beyond EOF returns `416` with `Content-Range: bytes */{size}`; malformed or multi-range requests are ignored and served as a full `200`. `FileStorage#openRange(key, offset, length)` defaults to skipping the prefix and bounding reads—object storage implementations should override it to issue a server-side range request.
+
 
 Built-in protection: exceeding the size limit throws `413 {"code":41300}`, a MIME type outside the whitelist throws `415 {"code":41500}`, and an illegal storage key throws 400; partially written files are cleaned up automatically on write failure.
 
