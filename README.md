@@ -30,8 +30,8 @@ A modular rapid microservice development framework based on Quarkus, with built-
 | `quarkforge-auth` | Password login | `PasswordEncoder` (BCrypt default / Argon2 optional), login, rotating refresh tokens stored as SHA-256 hashes, refresh/logout endpoints |
 | `quarkforge-ratelimit` | Rate limiting | `@RateLimit` annotation, fixed-window / sliding-window / token-bucket algorithms, `X-RateLimit-*` and `Retry-After` response headers, in-memory default with Redis distributed override, `RateLimiter` SPI |
 | `quarkforge-degrade` | Fault tolerance | SmallRye FT `@Retry`/`@CircuitBreaker`/`@Timeout`/`@Bulkhead`/`@Fallback`, circuit-open/timeout/bulkhead exceptions mapped to unified `Result` (503/504) |
-| `quarkforge-idempotency` | Idempotency | `@Idempotent` annotation, expression-based idempotency keys, cached result replay, `IdempotentStore` SPI (in-memory default / Redis auto-takeover) |
-| `quarkforge-messaging` | Message pub/sub | `MessageEnvelope` message envelope, `MessagePublisher` SPI, `JsonMessagePublisher` direct object publishing, `@MessageConsumer` + `MessageHandler` consumer abstraction (local in-JVM dispatch by default) |
+| `quarkforge-idempotency` | Idempotency | `@Idempotent` annotation, expression-based idempotency keys, cached result replay, `@IdempotentConsumer` deduplication for message consumers, `IdempotentStore` SPI (in-memory default / Redis auto-takeover) |
+| `quarkforge-messaging` | Message pub/sub | `MessageEnvelope` message envelope, `MessagePublisher` SPI, `JsonMessagePublisher` direct object publishing, `@MessageConsumer` + `MessageHandler` consumer abstraction (local in-JVM dispatch by default), `MessageHandlerDecorator` consumer-side interceptor SPI |
 | `quarkforge-messaging-rabbitmq` | RabbitMQ | Exchange declaration, routing-key delivery, persistent messages, optional publisher confirms, consumer concurrency and prefetch, exponential-backoff retry with dead-letter queue |
 | `quarkforge-messaging-kafka` | Kafka | Kafka transport for messaging: topic delivery with messageId as record key, headers/timestamp mapping, per-topic consumer group with manual offset commit, exponential-backoff retry, dead-letter topic, consumer concurrency and max-poll-records, idempotent producer switch |
 | `quarkforge-outbox` | Transactional outbox | Local message table, delayed delivery, exponential-backoff retry on failure, scheduled redelivery |
@@ -867,6 +867,20 @@ publisher.publish("order.created", Map.of("orderNo", orderNo));
 ```
 
 `destination` is used as the routing key; if `exchange` is left empty, the message goes to the default exchange (in which case `destination` is the queue name). Consumers can use Quarkus-native `@Incoming` or a RabbitMQ client directly.
+
+#### Idempotent consumption
+
+With `quarkforge-idempotency` on the classpath, annotate a consumer with `@IdempotentConsumer` to drop duplicate deliveries by `messageId` (key `mq:{topic}:{messageId}`, shared with the HTTP-side `@Idempotent` store):
+
+```java
+@ApplicationScoped
+@MessageConsumer(topic = "order.created", payloadType = OrderCreated.class)
+@IdempotentConsumer(ttlSeconds = 3600)
+public class OrderCreatedConsumer implements MessageHandler<OrderCreated> { ... }
+```
+
+Redelivery with the same `messageId` is skipped; a failed handler releases the key so retries run again. Cross-cutting logic can also be plugged in by implementing `MessageHandlerDecorator`—decorators are applied outer-to-inner in ascending `order()`.
+
 
 For Kafka, add `quarkforge-messaging-kafka` instead; `destination` becomes the topic and `messageId` the record key (same-key ordering):
 
