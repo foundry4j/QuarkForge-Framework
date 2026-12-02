@@ -8,13 +8,17 @@ import io.github.foundry4j.quarkforge.cache.annotation.CacheInterceptor;
 import io.github.foundry4j.quarkforge.cache.annotation.Cacheable;
 import io.quarkus.arc.DefaultBean;
 import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
+import org.jboss.logging.Logger;
 
 import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.function.Supplier;
 
 /// ## LocalCacheService
@@ -47,6 +51,8 @@ import java.util.function.Supplier;
 @ApplicationScoped
 public class LocalCacheService implements CacheService {
 
+    private static final Logger LOG = Logger.getLogger(LocalCacheService.class);
+
     @Inject
     @ConfigProperty(name = "quarkforge.cache.local.max-size", defaultValue = "10000")
     long maxSize;
@@ -75,9 +81,14 @@ public class LocalCacheService implements CacheService {
     @ConfigProperty(name = "quarkforge.cache.ttl-jitter", defaultValue = "0.1")
     double ttlJitter;
 
+    @Inject
+    @ConfigProperty(name = "quarkforge.cache.local.stale-while-revalidate", defaultValue = "PT0S")
+    Duration staleWhileRevalidate;
+
     private Cache<String, CachedValue> cache;
     private SimpleBloomFilter bloom;
     private final SingleFlightGate gate = new SingleFlightGate();
+    private ExecutorService refreshExecutor;
 
     @PostConstruct
     void init() {
@@ -86,13 +97,13 @@ public class LocalCacheService implements CacheService {
                 .expireAfter(new Expiry<String, CachedValue>() {
                     @Override
                     public long expireAfterCreate(String key, CachedValue value, long currentTime) {
-                        return value.ttlNanos();
+                        return value.retentionNanos();
                     }
 
                     @Override
                     public long expireAfterUpdate(String key, CachedValue value, long currentTime,
                                                   long currentDuration) {
-                        return value.ttlNanos();
+                        return value.retentionNanos();
                     }
 
                     @Override
@@ -104,6 +115,14 @@ public class LocalCacheService implements CacheService {
                 .build();
         if (bloomEnabled) {
             bloom = new SimpleBloomFilter(bloomExpectedInsertions, bloomFalsePositiveRate);
+        }
+        refreshExecutor = Executors.newVirtualThreadPerTaskExecutor();
+    }
+
+    @PreDestroy
+    void shutdown() {
+        if (refreshExecutor != null) {
+            refreshExecutor.shutdownNow();
         }
     }
 
@@ -124,22 +143,18 @@ public class LocalCacheService implements CacheService {
         if (key == null) {
             return;
         }
-        Object toStore = value == null ? NullValue.INSTANCE : value;
-        cache.put(key, new CachedValue(toStore, ttlNanos(ttl)));
-        registerBloom(key);
+        storeValue(key, value == null ? NullValue.INSTANCE : value, ttl, null);
     }
 
     @Override
     public <T> T getOrLoad(String key, Class<T> type, Duration ttl, Supplier<T> loader) {
-        T cached = get(key, type, ttl);
-        if (cached != null) {
-            return cached;
-        }
-        T loaded = loader.get();
-        if (loaded != null) {
-            put(key, loaded, ttl);
-        }
-        return loaded;
+        return computeProtected(key, type, ttl, null, loader);
+    }
+
+    /// 软过期读取：命中但超过 `refreshAfter` 时先返回旧值，再在后台异步刷新。
+    @Override
+    public <T> T getOrLoad(String key, Class<T> type, Duration ttl, Duration refreshAfter, Supplier<T> loader) {
+        return computeProtected(key, type, ttl, refreshAfter, loader);
     }
 
     @Override
@@ -149,34 +164,54 @@ public class LocalCacheService implements CacheService {
 
     // ---------- 注解式防护入口 ----------
 
-    /// **增强版** getOrLoad：具备 bloom + single-flight + 空值缓存三重防护。
+    /// **增强版** getOrLoad：具备 bloom + single-flight + 空值缓存 + 软过期异步刷新。
     ///
     /// - Bloom 判定 key「一定不存在」时，跳过缓存查询直接走 single-flight
     /// - 并发同键只调用一次 loader
     /// - loader 返回 null 时以 `nullValueTtl` 写入哨兵值，阻断穿透
-    @SuppressWarnings("unchecked")
+    /// - 条目存活超过 `refreshAfter` 后视为陈旧：立即返回旧值，由后台线程刷新
     public <T> T computeProtected(String key, Class<T> type, Duration ttl, Supplier<T> loader) {
+        return computeProtected(key, type, ttl, null, loader, loader);
+    }
+
+    /// 软过期版本，后台刷新复用同一个 loader。
+    public <T> T computeProtected(String key, Class<T> type, Duration ttl, Duration refreshAfter,
+                                  Supplier<T> loader) {
+        return computeProtected(key, type, ttl, refreshAfter, loader, loader);
+    }
+
+    /// 软过期版本，`refresher` 用于后台刷新；同步首次加载使用 `loader`。
+    ///
+    /// 两者分开是为了让注解拦截器在后台线程重新调用业务方法，而不是复用
+    /// 请求线程上的 [jakarta.interceptor.InvocationContext]。
+    public <T> T computeProtected(String key, Class<T> type, Duration ttl, Duration refreshAfter,
+                                  Supplier<T> loader, Supplier<T> refresher) {
+        Duration softTtl = effectiveRefreshAfter(refreshAfter);
+
         // 1. bloom 快速过滤
         if (bloom != null && !bloom.mightContain(key)) {
-            return withSingleFlight(key, type, ttl, loader);
+            return withSingleFlight(key, type, ttl, softTtl, loader);
         }
 
-        // 2. 正常缓存查询
-        T cached = get(key, type, ttl);
+        // 2. 缓存查询
+        CachedValue cached = cache.getIfPresent(key);
         if (cached != null) {
-            return cached;
-        }
-        // 哨兵值命中：返回 null（表示「这是一个空」，而不是穿透）
-        CachedValue sentinel = cache.getIfPresent(key);
-        if (sentinel != null && NullValue.isNull(sentinel.value())) {
-            return null;
+            if (NullValue.isNull(cached.value())) {
+                // 哨兵值命中：返回 null（表示「这是一个空」，而不是穿透）
+                return null;
+            }
+            if (cached.isStale(System.nanoTime())) {
+                refreshAsync(key, ttl, softTtl, refresher);
+            }
+            return type.cast(cached.value());
         }
 
         // 3. single-flight + loader
-        return withSingleFlight(key, type, ttl, loader);
+        return withSingleFlight(key, type, ttl, softTtl, loader);
     }
 
-    private <T> T withSingleFlight(String key, Class<T> type, Duration ttl, Supplier<T> loader) {
+    private <T> T withSingleFlight(String key, Class<T> type, Duration ttl, Duration refreshAfter,
+                                   Supplier<T> loader) {
         SingleFlightGate.Registration reg = gate.tryRegister(key);
         CompletableFuture<Object> future = reg.future();
         if (reg.iAmRegistrant()) {
@@ -188,9 +223,7 @@ public class LocalCacheService implements CacheService {
                 throw e;
             }
             Object toStore = loaded == null ? NullValue.INSTANCE : loaded;
-            cache.put(key, new CachedValue(toStore,
-                    loaded == null ? ttlNanos(nullValueTtl) : ttlNanos(ttl)));
-            registerBloom(key);
+            storeValue(key, toStore, ttl, refreshAfter);
             gate.complete(key, toStore);
             if (NullValue.isNull(toStore)) {
                 return null;
@@ -215,13 +248,56 @@ public class LocalCacheService implements CacheService {
         return type.cast(result);
     }
 
-    private <T> T loadAndStore(String key, Class<T> type, Duration ttl, Supplier<T> loader) {
-        T loaded = loader.get();
-        Object toStore = loaded == null ? NullValue.INSTANCE : loaded;
-        cache.put(key, new CachedValue(toStore,
-                loaded == null ? ttlNanos(nullValueTtl) : ttlNanos(ttl)));
+    /// 后台刷新陈旧条目；同键并发只允许一个刷新任务。
+    private void refreshAsync(String key, Duration ttl, Duration refreshAfter, Supplier<?> refresher) {
+        SingleFlightGate.Registration reg = gate.tryRegister(key);
+        if (!reg.iAmRegistrant()) {
+            // 已有加载/刷新在进行，直接复用旧值
+            return;
+        }
+        try {
+            refreshExecutor.execute(() -> {
+                try {
+                    Object loaded = refresher.get();
+                    Object toStore = loaded == null ? NullValue.INSTANCE : loaded;
+                    storeValue(key, toStore, ttl, refreshAfter);
+                    gate.complete(key, toStore);
+                } catch (RuntimeException | Error e) {
+                    gate.fail(key, e);
+                    LOG.warnf(e, "缓存异步刷新失败 key=%s", key);
+                }
+            });
+        } catch (RuntimeException e) {
+            // 线程池已关闭或拒绝任务：保留旧值，不影响本次读取
+            gate.fail(key, e);
+            LOG.warnf(e, "缓存异步刷新任务提交失败 key=%s", key);
+        }
+    }
+
+    /// 写入缓存条目。空值使用 `nullValueTtl`，并记录软过期时间点。
+    private void storeValue(String key, Object value, Duration ttl, Duration refreshAfter) {
+        Duration baseTtl = NullValue.isNull(value) ? nullValueTtl : ttl;
+        long retentionNanos = ttlNanos(baseTtl);
+        long refreshAtNanos = refreshDeadline(retentionNanos, refreshAfter);
+        cache.put(key, new CachedValue(value, retentionNanos, refreshAtNanos));
         registerBloom(key);
-        return loaded;
+    }
+
+    /// 软过期时间点：取 `refreshAfter`，超过硬 TTL 或未启用时返回 0（永不过期刷新）。
+    private long refreshDeadline(long retentionNanos, Duration refreshAfter) {
+        if (refreshAfter == null || refreshAfter.isZero() || refreshAfter.isNegative()) {
+            return 0L;
+        }
+        long soft = refreshAfter.toNanos();
+        if (soft >= retentionNanos) {
+            return 0L;
+        }
+        return System.nanoTime() + soft;
+    }
+
+    /// 注解未配置 `refreshAfter` 时回落到全局配置。
+    private Duration effectiveRefreshAfter(Duration requested) {
+        return requested != null ? requested : staleWhileRevalidate;
     }
 
     private void registerBloom(String key) {
@@ -253,6 +329,11 @@ public class LocalCacheService implements CacheService {
         return Math.max(TtlJitter.apply(effective, ttlJitter).toNanos(), 0);
     }
 
-    private record CachedValue(Object value, long ttlNanos) {
+    private record CachedValue(Object value, long retentionNanos, long refreshAtNanos) {
+
+        /// 是否已到软过期时间点（需要后台刷新，但仍可返回旧值）。
+        boolean isStale(long nowNanos) {
+            return refreshAtNanos > 0 && nowNanos - refreshAtNanos >= 0;
+        }
     }
 }

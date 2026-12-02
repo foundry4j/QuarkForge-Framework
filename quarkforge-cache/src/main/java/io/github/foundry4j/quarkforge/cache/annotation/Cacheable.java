@@ -1,5 +1,6 @@
 package io.github.foundry4j.quarkforge.cache.annotation;
 
+import io.github.foundry4j.quarkforge.cache.LocalCacheService;
 import jakarta.enterprise.util.Nonbinding;
 import jakarta.interceptor.InterceptorBinding;
 
@@ -52,6 +53,14 @@ public @interface Cacheable {
     /// 是否启用 single-flight 防击穿（仅本地缓存实现生效）。
     @Nonbinding
     boolean preventBreakdown() default true;
+
+    /// 软过期时间（ISO-8601 Duration）。条目存活超过该时长后，读取会立即返回旧值，
+    /// 同时由后台线程异步刷新，避免热点键在过期瞬间集中击穿。
+    ///
+    /// 留空时回落到 `quarkforge.cache.local.stale-while-revalidate`（默认 `PT0S` 表示不启用）。
+    /// 大于等于硬 TTL 时按不启用处理。仅 [LocalCacheService] 生效。
+    @Nonbinding
+    String refreshAfter() default "";
 
     /// 缓存键的 namespace 前缀（避免不同模块的键互相污染）。
     @Nonbinding

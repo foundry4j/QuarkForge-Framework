@@ -21,6 +21,14 @@ public interface CacheService {
     /// 旁路读取：未命中时调用 `loader` 加载并回写。
     <T> T getOrLoad(String key, Class<T> type, Duration ttl, Supplier<T> loader);
 
+    /// 带软过期的旁路读取：条目存活超过 `refreshAfter` 后先返回旧值，再异步刷新。
+    ///
+    /// 默认实现忽略 `refreshAfter`，退化为阻塞式 [getOrLoad]；[LocalCacheService]
+    /// 覆写该方法以启用 stale-while-revalidate。`refreshAfter` 为 `null`、零或负数时不启用。
+    default <T> T getOrLoad(String key, Class<T> type, Duration ttl, Duration refreshAfter, Supplier<T> loader) {
+        return getOrLoad(key, type, ttl, loader);
+    }
+
     /// 删除单个键。
     void evict(String key);
 }

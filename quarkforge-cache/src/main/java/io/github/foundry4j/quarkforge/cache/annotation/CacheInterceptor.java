@@ -21,11 +21,15 @@ import java.time.Duration;
 ///           │                        ├─ 有 in-flight ─► .get() 等待
 ///   Cacheable ┤                      └─ 无 in-flight ─► loader() ─► put + bloom
 ///           │
+///           ├─ 命中且未到软过期 ──► 直接返回
+///           │
+///           ├─ 命中但已软过期 ──► 返回旧值 + 后台异步刷新（refreshAfter）
+///           │
 ///           └─ Bloom 一定不包含 ──► 跳过 cache.get，直接 single-flight
 /// ```
 ///
 /// 当 CacheService bean 不是 [LocalCacheService]（例如 Redis 两级缓存）时，
-/// 自动降级为 `cache.getOrLoad`（保留缓存功能，但不具备 single-flight / bloom 能力）。
+/// 自动降级为 `cache.getOrLoad`（保留缓存功能，但不具备 single-flight / bloom / 软过期刷新能力）。
 @Cacheable
 @Interceptor
 @Priority(Interceptor.Priority.PLATFORM_BEFORE + 250)
@@ -44,13 +48,14 @@ public class CacheInterceptor {
         String key = CacheKeyResolver.resolve(binding.key(), context.getMethod(), context.getParameters(),
                 binding.namespace());
         Duration ttl = parseTtl(binding.ttl());
+        Duration refreshAfter = parseRefreshAfter(binding.refreshAfter());
 
         Class<?> returnType = context.getMethod().getReturnType();
 
-        // LocalCacheService 提供 bloom + single-flight + null value 三重防护
+        // LocalCacheService 提供 bloom + single-flight + null value + 软过期异步刷新
         if (cache instanceof LocalCacheService local && binding.cacheNull()) {
             @SuppressWarnings({"unchecked", "rawtypes"})
-            Object result = local.computeProtected(key, (Class) returnType, ttl,
+            Object result = local.computeProtected(key, (Class) returnType, ttl, refreshAfter,
                     () -> invokeSafe(context));
             return result;
         }
@@ -88,6 +93,18 @@ public class CacheInterceptor {
             return Duration.parse(ttl.trim());
         } catch (Exception e) {
             throw new IllegalArgumentException("无效的 ttl 值: " + ttl, e);
+        }
+    }
+
+    /// 空白表示未配置，交由 [LocalCacheService] 回落到全局配置。
+    private Duration parseRefreshAfter(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        try {
+            return Duration.parse(value.trim());
+        } catch (Exception e) {
+            throw new IllegalArgumentException("无效的 refreshAfter 值: " + value, e);
         }
     }
 

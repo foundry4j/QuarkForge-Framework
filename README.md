@@ -548,6 +548,7 @@ Annotation attributes:
 | `cacheNull` | `true` | Cache loader `null` with short TTL (`quarkforge.cache.local.null-value-ttl`) |
 | `preventPenetration` | `true` | Use Bloom filter (only `LocalCacheService`) |
 | `preventBreakdown` | `true` | Use single-flight gate (only `LocalCacheService`) |
+| `refreshAfter` | `""` | Soft-expire after this duration: serve the stale value immediately and refresh in the background (only `LocalCacheService`) |
 
 Configuration:
 
@@ -558,14 +559,17 @@ quarkforge.cache.local.null-value-ttl=PT1M          # short TTL for negative cac
 quarkforge.cache.local.bloom.enabled=true
 quarkforge.cache.local.bloom.expected-insertions=100000
 quarkforge.cache.local.bloom.false-positive-rate=0.01
+quarkforge.cache.local.stale-while-revalidate=PT0S  # global soft-expire window (0 disables)
 quarkforge.cache.ttl-jitter=0.1                     # randomize TTL upward by 0-10% to avoid mass expiry
 ```
+
+`refreshAfter` / `stale-while-revalidate` implements stale-while-revalidate: once an entry is older than the soft-expire window, reads return the previous value immediately while a background virtual thread reloads it. Only one refresh per key runs at a time, a failed refresh keeps serving the stale value, and a window that is not shorter than the hard TTL is treated as disabled. Plain `get`/`put` are unaffected.
 
 `ttl-jitter` applies to both the local Caffeine layer and Redis (`setex`), so keys written at the same time do not expire simultaneously. It only extends the TTL — the effective lifetime is always between `ttl` and `ttl × (1 + jitter)`. Set it to `0` to disable.
 
 After adding `quarkforge-redis`, the default bean switches to `RedisTwoLevelCacheService`; two-level cache inherits the SPI but the Bloom / single-flight protections stay at the local layer, which is usually sufficient for hot-key shielding while Redis handles distribution.
 
-The interceptor degrades gracefully when the active `CacheService` is not a `LocalCacheService` — it still caches through `getOrLoad`, but bloom + single-flight are skipped.
+The interceptor degrades gracefully when the active `CacheService` is not a `LocalCacheService` — it still caches through `getOrLoad`, but bloom + single-flight + stale-while-revalidate are skipped.
 
 #### Cache warm-up
 
