@@ -9,6 +9,8 @@ import jakarta.persistence.PersistenceException;
 import jakarta.transaction.Transactional;
 
 import java.time.Instant;
+import java.util.List;
+import java.util.function.Consumer;
 
 /// ## SoftDeleteRepository
 /// 软删除仓储基类，默认过滤已删除数据，并提供回收站与恢复能力。
@@ -30,6 +32,10 @@ import java.time.Instant;
 public abstract class SoftDeleteRepository<T extends SoftDeleteEntity> extends BaseRepository<T> {
 
     private static final String ACTIVE_CONDITION = "deleted = false";
+
+    /// 删除状态字段，只能通过软删除/恢复方法变更。
+    private static final List<String> DELETION_FIELDS =
+            List.of("deleted", "deletedAt", "deletedBy", "deleteVersion");
 
     /// 默认过滤已删除数据，对 `Conditions` 条件查询与单字段便捷查询同样生效
     /// （`list` / `findFirst` / `findOne` / `count` / `exists` / `page` / `*By`）。
@@ -115,6 +121,27 @@ public abstract class SoftDeleteRepository<T extends SoftDeleteEntity> extends B
         return update("deleted = true, deletedAt = ?1, deletedBy = ?2, deleteVersion = id "
                         + "where " + field + " = ?3 and " + ACTIVE_CONDITION,
                 Instant.now(), ActorContext.currentOr("system"), value) > 0;
+    }
+
+    /// 按条件批量更新（仅作用于未删除数据）。
+    ///
+    /// 拒绝直接改写删除状态字段：`deleted`、`deletedAt`、`deletedBy`、`deleteVersion`
+    /// 必须成组变更，否则会破坏回收站语义与唯一索引复用；请使用
+    /// [deleteById]、[deleteBy]、[restoreById]。
+    @Override
+    @Transactional
+    public int update(Conditions conditions, Consumer<UpdateSet> changes) {
+        UpdateSet updateSet = UpdateSet.create();
+        if (changes != null) {
+            changes.accept(updateSet);
+        }
+        for (String field : DELETION_FIELDS) {
+            if (updateSet.contains(field)) {
+                throw new BizException(CommonErrorCode.PARAM_ERROR,
+                        "请使用 softDelete / deleteBy / restoreById 变更删除状态: " + field);
+            }
+        }
+        return update(conditions, updateSet);
     }
 
     /// 从回收站恢复，返回是否命中已删除记录。

@@ -16,8 +16,10 @@ import jakarta.transaction.Transactional;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Consumer;
 
 /// ## BaseRepository
 /// 仓储基类，在 Panache 标准能力之上补充：
@@ -232,6 +234,88 @@ public abstract class BaseRepository<T> implements PanacheRepositoryBase<T, Long
         return getEntityManager().merge(entity);
     }
 
+    /// ## 条件批量更新
+    ///
+    /// 生成一条 `update 实体 set ... where ...` 的 JPQL，一次命中所有匹配行：
+    ///
+    /// ```java
+    /// int affected = orderRepository.update(
+    ///         Conditions.empty().eq("status", "NEW").lt("createdAt", deadline),
+    ///         changes -> changes.set("status", "EXPIRED"));
+    /// ```
+    ///
+    /// - 条件与 [baseConditions] 合并，软删除仓储只会更新未删除数据
+    /// - 赋值字段与条件字段都经元模型校验，值始终参数化
+    /// - 必须提供过滤条件，空条件会抛 `40000`，避免误更新全表
+    /// - 带 `@Version` 的实体自动追加 `version = version + 1`（调用方未显式赋值时），
+    ///   因此批量更新后请重新加载实体；传入游离实体会在 flush 时因版本不一致抛冲突
+    /// - 批量更新绕过实体生命周期回调，不产生审计记录，也不会刷新已加载的持久化上下文；
+    ///   需要审计或事件时请逐条加载更新
+    ///
+    /// @param conditions 过滤条件
+    /// @param changes    赋值回调
+    /// @return 受影响行数
+    @Transactional
+    public int update(Conditions conditions, Consumer<UpdateSet> changes) {
+        UpdateSet updateSet = UpdateSet.create();
+        if (changes != null) {
+            changes.accept(updateSet);
+        }
+        return update(conditions, updateSet);
+    }
+
+    /// 执行批量更新的主体，供子类在补充校验后复用（避免重复执行 `changes` 回调）。
+    ///
+    /// @param conditions 过滤条件
+    /// @param updateSet  已收集的赋值
+    /// @return 受影响行数
+    protected int update(Conditions conditions, UpdateSet updateSet) {
+        if (updateSet.isEmpty()) {
+            throw new BizException(CommonErrorCode.PARAM_ERROR, "至少需要一个更新字段");
+        }
+        Conditions merged = merged(conditions);
+        if (merged.isEmpty()) {
+            throw new BizException(CommonErrorCode.PARAM_ERROR, "批量更新必须提供过滤条件");
+        }
+
+        EntityType<?> entityType = entityType();
+        String idAttribute = entityType.getId(entityType.getIdType().getJavaType()).getName();
+
+        List<Object> params = new ArrayList<>();
+        StringBuilder jpql = new StringBuilder("update ").append(entityType.getName()).append(" set ");
+        boolean first = true;
+        for (UpdateSet.Assignment assignment : updateSet.assignments()) {
+            validateField(assignment.field());
+            if (assignment.field().equals(idAttribute)) {
+                throw new BizException(CommonErrorCode.PARAM_ERROR, "不允许批量更新主键");
+            }
+            if (!first) {
+                jpql.append(", ");
+            }
+            first = false;
+            jpql.append(assignment.field()).append(" = ");
+            Object value = assignment.value();
+            if (value == null) {
+                jpql.append("null");
+            } else {
+                params.add(value);
+                jpql.append('?').append(params.size());
+            }
+        }
+
+        SingularAttribute<?, ?> versionAttribute = versionAttribute(entityType);
+        if (versionAttribute != null && !updateSet.contains(versionAttribute.getName())) {
+            jpql.append(", ")
+                    .append(versionAttribute.getName()).append(" = ")
+                    .append(versionAttribute.getName()).append(" + 1");
+        }
+
+        Conditions.RenderedQuery where = merged.render(this::validateField, params.size());
+        jpql.append(" where ").append(where.jpql());
+        params.addAll(Arrays.asList(where.params()));
+        return update(jpql.toString(), params.toArray());
+    }
+
     /// 按 ID 查询，不存在时抛出 `NOT_FOUND` 业务异常。
     public T requireById(Long id) {
         T entity = findById(id);
@@ -336,7 +420,7 @@ public abstract class BaseRepository<T> implements PanacheRepositoryBase<T, Long
         if (field == null || !field.matches("[A-Za-z][A-Za-z0-9_]*")) {
             throw new BizException(CommonErrorCode.PARAM_ERROR, "无效的字段: " + field);
         }
-        EntityType<?> entityType = getEntityManager().getMetamodel().entity(entityClass());
+        EntityType<?> entityType = entityType();
         Attribute<?, ?> attribute;
         try {
             attribute = entityType.getAttribute(field);
@@ -347,6 +431,21 @@ public abstract class BaseRepository<T> implements PanacheRepositoryBase<T, Long
             throw new BizException(CommonErrorCode.PARAM_ERROR, "不支持的字段: " + field);
         }
         return singular;
+    }
+
+    /// 仓储对应的 JPA 实体元模型。
+    private EntityType<?> entityType() {
+        return getEntityManager().getMetamodel().entity(entityClass());
+    }
+
+    /// 实体的 `@Version` 属性，没有返回 `null`。
+    private SingularAttribute<?, ?> versionAttribute(EntityType<?> entityType) {
+        for (Attribute<?, ?> attribute : entityType.getAttributes()) {
+            if (attribute instanceof SingularAttribute<?, ?> singular && singular.isVersion()) {
+                return singular;
+            }
+        }
+        return null;
     }
 
     /// 读取最后一条记录的排序值，用于生成下一页游标。

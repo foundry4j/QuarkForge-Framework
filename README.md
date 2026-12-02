@@ -19,7 +19,7 @@ A modular rapid microservice development framework based on Quarkus, with built-
 | `quarkforge-web` | Web layer | Global exception mapping, automatic response wrapping, `@RawResponse` exemption, access log with traceId, `PageQuery` pagination parameters, file upload/download with HTTP Range (resumable), API versioning |
 | `quarkforge-gateway` | API gateway | In-process reverse proxy with declarative routes, longest-prefix matching, prefix stripping, timeouts, and unified 502/504 `Result` bodies |
 | `quarkforge-validation` | Parameter validation | Business-oriented Bean Validation annotations: `@Phone`, `@IdCard`, `@BankCard`, `@PasswordStrength`, `@EnumValid` |
-| `quarkforge-data` | Data access | `BaseEntity` (snowflake ID + audit timestamps), `BaseRepository` (offset pagination to `PageResult`, keyset/cursor pagination to `CursorPage`, single-field CRUD conveniences `findBy`/`listBy`/`countBy`/`existsBy`/`pageBy`/`requireBy`/`deleteBy`/`save` with metamodel-validated field names, `Conditions` dynamic query DSL (comparison/like/between/in/null predicates with optional-value variants and `and`/`or` groups), `SafeSort` metamodel-validated multi-column sorting), `TenantEntity` multi-tenant auto-filtering, `SoftDeleteEntity`/`SoftDeleteRepository` soft delete with recycle bin and `delete_version` unique-key support, `VersionedEntity` optimistic locking (`@Version`), `AuditSupport` audit SPI |
+| `quarkforge-data` | Data access | `BaseEntity` (snowflake ID + audit timestamps), `BaseRepository` (offset pagination to `PageResult`, keyset/cursor pagination to `CursorPage`, single-field CRUD conveniences `findBy`/`listBy`/`countBy`/`existsBy`/`pageBy`/`requireBy`/`deleteBy`/`save` with metamodel-validated field names, `Conditions` dynamic query DSL (comparison/like/between/in/null predicates with optional-value variants and `and`/`or` groups), `SafeSort` metamodel-validated multi-column sorting, bulk `update(conditions, changes)` emitting a single JPQL statement), `TenantEntity` multi-tenant auto-filtering, `SoftDeleteEntity`/`SoftDeleteRepository` soft delete with recycle bin and `delete_version` unique-key support, `VersionedEntity` optimistic locking (`@Version`), `AuditSupport` audit SPI |
 | `quarkforge-audit` | Audit logging | Automatically records create/update/delete operations with field-level diffs on updates (e.g. price 100 → 120), `AuditLog` persistence, operator resolution, security events (login success/failure, logout, token revocation, access denied), `@OperationLog` method-level operation logs |
 | `quarkforge-crypto` | Encryption & masking | AES-256-GCM `CryptoService`, `EncryptedStringConverter` field encryption, `@Sensitive` response masking (`138****0000`) |
 | `quarkforge-cache` | Local cache | `CacheService` SPI, Caffeine default implementation, `@Cacheable`/`@CacheEvict`/`@CachePut` annotations, `@CacheWarmup` startup preloading, built-in Bloom-filter penetration guard and single-flight breakdown guard |
@@ -301,6 +301,21 @@ CursorPage<User> next = userRepository.findPageAfter("createdAt", false, first.n
 - The cursor is opaque (`base64url(sortValue)|id`) and validated: unknown fields or malformed cursors return error code `40000`.
 - `nextCursor` is `null` and `hasMore` is `false` on the last page; page size is capped at 500.
 - The sort attribute must be non-null and comparable (e.g. `id`, `createdAt`, `name`); associations are rejected.
+
+#### Bulk update by conditions
+
+`update(conditions, changes)` emits a single JPQL `update ... where ...`, so batch state changes no longer require loading every row:
+
+```java
+int affected = orderRepository.update(
+        Conditions.empty().eq("status", "NEW").lt("createdAt", deadline),
+        changes -> changes.set("status", "EXPIRED").setIfPresent("remark", remark));
+```
+
+- Fields in both the assignment and the condition are metamodel-validated; values are always bound as parameters.
+- An empty condition is rejected with `40000` to prevent accidental full-table updates; soft-delete repositories add `deleted = false` automatically and reject direct writes to the deletion columns.
+- Entities with `@Version` get `version = version + 1` appended unless you assign `version` yourself, so reload entities after a bulk update and do not pass detached instances.
+- Lifecycle callbacks and audit listeners do not fire for bulk updates; load-and-save row by row when you need audit records or domain events.
 
 ### Multi-Tenancy & Soft Delete (data)
 

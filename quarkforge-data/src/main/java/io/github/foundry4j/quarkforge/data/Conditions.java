@@ -231,9 +231,16 @@ public final class Conditions {
 
     /// 渲染为逗号无关的 `where` 片段与按顺序排列的位置参数。
     RenderedQuery render(Consumer<String> fieldValidator) {
+        return render(fieldValidator, 0);
+    }
+
+    /// 渲染 `where` 片段，位置参数从 `paramOffset + 1` 开始编号。
+    ///
+    /// 批量更新场景中 `set` 赋值先占用 `?1..?n`，`where` 需要接着编号。
+    RenderedQuery render(Consumer<String> fieldValidator, int paramOffset) {
         StringBuilder jpql = new StringBuilder();
         List<Object> params = new ArrayList<>();
-        appendEntries(states, jpql, params, fieldValidator);
+        appendEntries(states, jpql, params, fieldValidator, paramOffset);
         return new RenderedQuery(jpql.toString(), params.toArray());
     }
 
@@ -273,51 +280,51 @@ public final class Conditions {
     }
 
     private static void appendEntries(List<State> entries, StringBuilder jpql,
-                                      List<Object> params, Consumer<String> validator) {
+                                      List<Object> params, Consumer<String> validator, int offset) {
         for (int i = 0; i < entries.size(); i++) {
             State state = entries.get(i);
             if (i > 0) {
                 jpql.append(state.connector() == Connector.OR ? " or " : " and ");
             }
-            appendNode(state.node(), jpql, params, validator);
+            appendNode(state.node(), jpql, params, validator, offset);
         }
     }
 
     private static void appendNode(Node node, StringBuilder jpql,
-                                   List<Object> params, Consumer<String> validator) {
+                                   List<Object> params, Consumer<String> validator, int offset) {
         switch (node) {
             case Group group -> {
                 jpql.append('(');
-                appendEntries(group.entries(), jpql, params, validator);
+                appendEntries(group.entries(), jpql, params, validator, offset);
                 jpql.append(')');
             }
-            case Raw raw -> appendRaw(raw, jpql, params);
-            case Predicate predicate -> appendPredicate(predicate, jpql, params, validator);
+            case Raw raw -> appendRaw(raw, jpql, params, offset);
+            case Predicate predicate -> appendPredicate(predicate, jpql, params, validator, offset);
         }
     }
 
     private static void appendPredicate(Predicate predicate, StringBuilder jpql,
-                                        List<Object> params, Consumer<String> validator) {
+                                        List<Object> params, Consumer<String> validator, int offset) {
         validator.accept(predicate.field());
         jpql.append(predicate.field()).append(' ');
         List<Object> values = predicate.values();
         switch (predicate.operator()) {
-            case EQ -> jpql.append("= ").append(bind(params, values.getFirst()));
-            case NE -> jpql.append("<> ").append(bind(params, values.getFirst()));
-            case GT -> jpql.append("> ").append(bind(params, values.getFirst()));
-            case GE -> jpql.append(">= ").append(bind(params, values.getFirst()));
-            case LT -> jpql.append("< ").append(bind(params, values.getFirst()));
-            case LE -> jpql.append("<= ").append(bind(params, values.getFirst()));
-            case LIKE -> jpql.append("like ").append(bind(params, values.getFirst()));
-            case BETWEEN -> jpql.append("between ").append(bind(params, values.get(0)))
-                    .append(" and ").append(bind(params, values.get(1)));
+            case EQ -> jpql.append("= ").append(bind(params, offset, values.getFirst()));
+            case NE -> jpql.append("<> ").append(bind(params, offset, values.getFirst()));
+            case GT -> jpql.append("> ").append(bind(params, offset, values.getFirst()));
+            case GE -> jpql.append(">= ").append(bind(params, offset, values.getFirst()));
+            case LT -> jpql.append("< ").append(bind(params, offset, values.getFirst()));
+            case LE -> jpql.append("<= ").append(bind(params, offset, values.getFirst()));
+            case LIKE -> jpql.append("like ").append(bind(params, offset, values.getFirst()));
+            case BETWEEN -> jpql.append("between ").append(bind(params, offset, values.get(0)))
+                    .append(" and ").append(bind(params, offset, values.get(1)));
             case IN, NOT_IN -> {
                 jpql.append(predicate.operator() == Operator.IN ? "in (" : "not in (");
                 for (int i = 0; i < values.size(); i++) {
                     if (i > 0) {
                         jpql.append(", ");
                     }
-                    jpql.append(bind(params, values.get(i)));
+                    jpql.append(bind(params, offset, values.get(i)));
                 }
                 jpql.append(')');
             }
@@ -326,7 +333,7 @@ public final class Conditions {
         }
     }
 
-    private static void appendRaw(Raw raw, StringBuilder jpql, List<Object> params) {
+    private static void appendRaw(Raw raw, StringBuilder jpql, List<Object> params, int offset) {
         int cursor = 0;
         for (int i = 0; i < raw.fragment().length(); i++) {
             char ch = raw.fragment().charAt(i);
@@ -334,7 +341,7 @@ public final class Conditions {
                 if (cursor >= raw.values().size()) {
                     throw new BizException(CommonErrorCode.PARAM_ERROR, "原生条件的占位符多于参数");
                 }
-                jpql.append(bind(params, raw.values().get(cursor++)));
+                jpql.append(bind(params, offset, raw.values().get(cursor++)));
             } else {
                 jpql.append(ch);
             }
@@ -344,9 +351,9 @@ public final class Conditions {
         }
     }
 
-    private static String bind(List<Object> params, Object value) {
+    private static String bind(List<Object> params, int offset, Object value) {
         params.add(value);
-        return "?" + params.size();
+        return "?" + (offset + params.size());
     }
 
     // ------------------------------------------------------------------ 内部结构
