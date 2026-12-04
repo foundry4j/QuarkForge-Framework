@@ -341,22 +341,56 @@ public abstract class BaseRepository<T> implements PanacheRepositoryBase<T, Long
     /// @param size      每页条数，1~500
     /// @return 当前页与下一页游标
     public CursorPage<T> findPageAfter(String field, boolean ascending, String cursor, int size) {
+        return findPageAfter(null, field, ascending, cursor, size);
+    }
+
+    /// ## 带动态条件的游标分页
+    ///
+    /// 在 [Conditions] 过滤后的结果集上按 `排序字段 + id` 定位，条件与
+    /// [baseConditions] 合并（软删除仓储自动排除已删除行）：
+    ///
+    /// ```java
+    /// CursorPage<Order> page = orderRepository.findPageAfter(
+    ///         Conditions.empty().eq("status", "NEW").ge("createdAt", from),
+    ///         "createdAt", false, cursor, 20);
+    /// ```
+    ///
+    /// 条件字段经元模型校验，值全部参数化为 `?n`；游标只能沿同一组条件向前翻页，
+    /// 中途改变条件需要从 `cursor = null` 重新开始。
+    ///
+    /// @param conditions 过滤条件，可为 null
+    /// @param field      排序字段
+    /// @param ascending  是否升序
+    /// @param cursor     上一页游标，首次传 null
+    /// @param size       每页条数，1~500
+    public CursorPage<T> findPageAfter(Conditions conditions, String field, boolean ascending,
+                                       String cursor, int size) {
         SingularAttribute<?, ?> sortAttribute = resolveAttribute(field);
         Class<?> valueType = sortAttribute.getJavaType();
         int limit = Math.clamp(size, 1, MAX_PAGE_SIZE);
         String direction = ascending ? "asc" : "desc";
         String comparator = ascending ? ">" : "<";
 
-        List<Object> params = new ArrayList<>(2);
+        Conditions.RenderedQuery where = merged(conditions).render(this::validateField);
+        List<Object> params = new ArrayList<>(Arrays.asList(where.params()));
         StringBuilder query = new StringBuilder();
+        if (!where.jpql().isBlank()) {
+            query.append('(').append(where.jpql()).append(')');
+        }
         if (cursor != null && !cursor.isBlank()) {
             CursorCodec.Cursor decoded = CursorCodec.decode(cursor, valueType);
-            query.append('(').append(field).append(' ').append(comparator).append(" ?1")
-                    .append(" or (").append(field).append(" = ?1 and id ").append(comparator).append(" ?2)) ");
+            if (!query.isEmpty()) {
+                query.append(" and ");
+            }
+            int valueParam = params.size() + 1;
+            int idParam = params.size() + 2;
+            query.append('(').append(field).append(' ').append(comparator).append(" ?").append(valueParam)
+                    .append(" or (").append(field).append(" = ?").append(valueParam)
+                    .append(" and id ").append(comparator).append(" ?").append(idParam).append("))");
             params.add(decoded.value());
             params.add(decoded.id());
         }
-        query.append("order by ").append(field).append(' ').append(direction)
+        query.append(" order by ").append(field).append(' ').append(direction)
                 .append(", id ").append(direction);
 
         List<T> rows = find(query.toString(), params.toArray()).page(Page.of(0, limit + 1)).list();
@@ -375,15 +409,21 @@ public abstract class BaseRepository<T> implements PanacheRepositoryBase<T, Long
     /// 当前游标只编码单个排序列，因此要求 `sort` 至多一列；为空时默认按 `id` 升序。
     /// 多字段游标分页后续版本提供。
     public CursorPage<T> findPageAfter(SafeSort sort, String cursor, int size) {
+        return findPageAfter(null, sort, cursor, size);
+    }
+
+    /// 条件 + [SafeSort] 的游标分页，仍只支持单列排序。
+    public CursorPage<T> findPageAfter(Conditions conditions, SafeSort sort, String cursor, int size) {
         if (sort == null || sort.isEmpty()) {
-            return findPageAfter("id", true, cursor, size);
+            return findPageAfter(conditions, "id", true, cursor, size);
         }
         List<SafeSort.Column> columns = sort.columns();
         if (columns.size() > 1) {
             throw new BizException(CommonErrorCode.PARAM_ERROR, "游标分页暂只支持单字段排序");
         }
         SafeSort.Column column = columns.getFirst();
-        return findPageAfter(column.field(), column.direction() == Sort.Direction.Ascending, cursor, size);
+        return findPageAfter(conditions, column.field(),
+                column.direction() == Sort.Direction.Ascending, cursor, size);
     }
 
     /// 把用户条件与 [baseConditions] 以 AND 合并。

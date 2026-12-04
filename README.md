@@ -19,7 +19,7 @@ A modular rapid microservice development framework based on Quarkus, with built-
 | `quarkforge-web` | Web layer | Global exception mapping, automatic response wrapping, `@RawResponse` exemption, access log with traceId, `PageQuery` pagination parameters, file upload/download with HTTP Range (resumable), API versioning |
 | `quarkforge-gateway` | API gateway | In-process reverse proxy with declarative routes, longest-prefix matching, prefix stripping, timeouts, and unified 502/504 `Result` bodies |
 | `quarkforge-validation` | Parameter validation | Business-oriented Bean Validation annotations: `@Phone`, `@IdCard`, `@BankCard`, `@PasswordStrength`, `@EnumValid` |
-| `quarkforge-data` | Data access | `BaseEntity` (snowflake ID + audit timestamps), `BaseRepository` (offset pagination to `PageResult`, keyset/cursor pagination to `CursorPage`, single-field CRUD conveniences `findBy`/`listBy`/`countBy`/`existsBy`/`pageBy`/`requireBy`/`deleteBy`/`save` with metamodel-validated field names, `Conditions` dynamic query DSL (comparison/like/between/in/null predicates with optional-value variants and `and`/`or` groups), `SafeSort` metamodel-validated multi-column sorting, bulk `update(conditions, changes)` emitting a single JPQL statement), `TenantEntity` multi-tenant auto-filtering, `SoftDeleteEntity`/`SoftDeleteRepository` soft delete with recycle bin and `delete_version` unique-key support, `VersionedEntity` optimistic locking (`@Version`), `AuditSupport` audit SPI |
+| `quarkforge-data` | Data access | `BaseEntity` (snowflake ID + audit timestamps), `BaseRepository` (offset pagination to `PageResult`, keyset/cursor pagination to `CursorPage`, single-field CRUD conveniences `findBy`/`listBy`/`countBy`/`existsBy`/`pageBy`/`requireBy`/`deleteBy`/`save` with metamodel-validated field names, `Conditions` dynamic query DSL (comparison/like/between/in/null predicates with optional-value variants and `and`/`or` groups), `SafeSort` metamodel-validated multi-column sorting, cursor pagination combinable with `Conditions`, bulk `update(conditions, changes)` emitting a single JPQL statement), `TenantEntity` multi-tenant auto-filtering, `SoftDeleteEntity`/`SoftDeleteRepository` soft delete with recycle bin and `delete_version` unique-key support, `VersionedEntity` optimistic locking (`@Version`), `AuditSupport` audit SPI |
 | `quarkforge-audit` | Audit logging | Automatically records create/update/delete operations with field-level diffs on updates (e.g. price 100 → 120), `AuditLog` persistence, operator resolution, security events (login success/failure, logout, token revocation, access denied), `@OperationLog` method-level operation logs |
 | `quarkforge-crypto` | Encryption & masking | AES-256-GCM `CryptoService`, `EncryptedStringConverter` field encryption, `@Sensitive` response masking (`138****0000`) |
 | `quarkforge-cache` | Local cache | `CacheService` SPI, Caffeine default implementation, `@Cacheable`/`@CacheEvict`/`@CachePut` annotations, `@CacheWarmup` startup preloading, built-in Bloom-filter penetration guard and single-flight breakdown guard |
@@ -295,12 +295,18 @@ In multi-instance deployments, distinguish snowflake nodes via `quarkforge.data.
 ```java
 CursorPage<User> first = userRepository.findPageAfter("createdAt", false, null, 20);
 CursorPage<User> next = userRepository.findPageAfter("createdAt", false, first.nextCursor(), 20);
+
+// Filter first, then page: conditions are merged with the repository default filter
+CursorPage<Order> pending = orderRepository.findPageAfter(
+        Conditions.empty().eq("status", "NEW").ge("createdAt", from),
+        "createdAt", false, cursor, 20);
 ```
 
 - Sorts by the given scalar attribute plus `id` as a unique tiebreaker, so rows with equal values are neither duplicated nor skipped.
 - The cursor is opaque (`base64url(sortValue)|id`) and validated: unknown fields or malformed cursors return error code `40000`.
 - `nextCursor` is `null` and `hasMore` is `false` on the last page; page size is capped at 500.
 - The sort attribute must be non-null and comparable (e.g. `id`, `createdAt`, `name`); associations are rejected.
+- Conditions are merged with `baseConditions()`, so `SoftDeleteRepository` cursors never return soft-deleted rows; the conditions must stay unchanged while walking the cursor, otherwise restart from a `null` cursor.
 
 #### Bulk update by conditions
 
