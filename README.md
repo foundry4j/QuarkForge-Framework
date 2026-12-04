@@ -19,7 +19,7 @@ A modular rapid microservice development framework based on Quarkus, with built-
 | `quarkforge-web` | Web layer | Global exception mapping, automatic response wrapping, `@RawResponse` exemption, access log with traceId, `PageQuery` pagination parameters, file upload/download with HTTP Range (resumable), API versioning |
 | `quarkforge-gateway` | API gateway | In-process reverse proxy with declarative routes, longest-prefix matching, prefix stripping, timeouts, and unified 502/504 `Result` bodies |
 | `quarkforge-validation` | Parameter validation | Business-oriented Bean Validation annotations: `@Phone`, `@IdCard`, `@BankCard`, `@PasswordStrength`, `@EnumValid` |
-| `quarkforge-data` | Data access | `BaseEntity` (snowflake ID + audit timestamps), `BaseRepository` (offset pagination to `PageResult`, keyset/cursor pagination to `CursorPage`, single-field CRUD conveniences `findBy`/`listBy`/`countBy`/`existsBy`/`pageBy`/`requireBy`/`deleteBy`/`save` with metamodel-validated field names, `Conditions` dynamic query DSL (comparison/like/between/in/null predicates with optional-value variants and `and`/`or` groups), `SafeSort` metamodel-validated multi-column sorting, cursor pagination combinable with `Conditions`, bulk `update(conditions, changes)` emitting a single JPQL statement), `TenantEntity` multi-tenant auto-filtering, `SoftDeleteEntity`/`SoftDeleteRepository` soft delete with recycle bin and `delete_version` unique-key support, `VersionedEntity` optimistic locking (`@Version`), `AuditSupport` audit SPI |
+| `quarkforge-data` | Data access | `BaseEntity` (snowflake ID + audit timestamps), `BaseRepository` (offset pagination to `PageResult`, keyset/cursor pagination to `CursorPage`, single-field CRUD conveniences `findBy`/`listBy`/`countBy`/`existsBy`/`pageBy`/`requireBy`/`deleteBy`/`save`/`saveAll` with metamodel-validated field names, `Conditions` dynamic query DSL (comparison/like/between/in/null predicates with optional-value variants and `and`/`or` groups), `SafeSort` metamodel-validated multi-column sorting, cursor pagination combinable with `Conditions`, bulk `update(conditions, changes)` emitting a single JPQL statement), `TenantEntity` multi-tenant auto-filtering, `SoftDeleteEntity`/`SoftDeleteRepository` soft delete with recycle bin and `delete_version` unique-key support, `VersionedEntity` optimistic locking (`@Version`), `AuditSupport` audit SPI |
 | `quarkforge-audit` | Audit logging | Automatically records create/update/delete operations with field-level diffs on updates (e.g. price 100 → 120), `AuditLog` persistence, operator resolution, security events (login success/failure, logout, token revocation, access denied), `@OperationLog` method-level operation logs |
 | `quarkforge-crypto` | Encryption & masking | AES-256-GCM `CryptoService`, `EncryptedStringConverter` field encryption, `@Sensitive` response masking (`138****0000`) |
 | `quarkforge-cache` | Local cache | `CacheService` SPI, Caffeine default implementation, `@Cacheable`/`@CacheEvict`/`@CachePut` annotations, `@CacheWarmup` startup preloading, built-in Bloom-filter penetration guard and single-flight breakdown guard |
@@ -322,6 +322,14 @@ int affected = orderRepository.update(
 - An empty condition is rejected with `40000` to prevent accidental full-table updates; soft-delete repositories add `deleted = false` automatically and reject direct writes to the deletion columns.
 - Entities with `@Version` get `version = version + 1` appended unless you assign `version` yourself, so reload entities after a bulk update and do not pass detached instances.
 - Lifecycle callbacks and audit listeners do not fire for bulk updates; load-and-save row by row when you need audit records or domain events.
+
+For batch inserts/updates, `saveAll(entities)` persists entities without an id and merges those with one (primary-key upsert), returning them in input order:
+
+```java
+List<Order> saved = orderRepository.saveAll(orders);
+```
+
+It runs in one transaction and does not flush eagerly; JDBC batching still depends on your Hibernate settings.
 
 ### Multi-Tenancy & Soft Delete (data)
 

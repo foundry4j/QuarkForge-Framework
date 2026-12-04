@@ -234,6 +234,36 @@ public abstract class BaseRepository<T> implements PanacheRepositoryBase<T, Long
         return getEntityManager().merge(entity);
     }
 
+    /// ## 批量保存
+    ///
+    /// 按入参顺序逐条保存：id 为空执行 persist，已有 id 执行 merge（即按主键 upsert），
+    /// 返回值与入参顺序一一对应，新实体可直接拿到生成的主键：
+    ///
+    /// ```java
+    /// List<Order> saved = orderRepository.saveAll(orders);
+    /// ```
+    ///
+    /// - 集合为 `null` 或包含 `null` 元素时抛 `40000`
+    /// - 与 [save] 一样在一个事务内执行；需要跨多次调用原子提交时，在外层用
+    ///   `QuarkusTransaction.requiringNew()` 包裹
+    /// - 批量插入依赖 Hibernate 的 JDBC batching 配置才会合并为多条 insert；
+    ///   本方法不主动 `flush`，以免提前暴露约束错误或清空调用方的持久化上下文
+    /// - 按自然键（非主键）去重/更新不在本方法范围内，需自行查询后合并
+    ///
+    /// @param entities 待保存实体
+    /// @return 与入参顺序一致的已保存实体
+    @Transactional
+    public List<T> saveAll(Iterable<T> entities) {
+        if (entities == null) {
+            throw new BizException(CommonErrorCode.PARAM_ERROR, "实体集合不能为空");
+        }
+        List<T> saved = new ArrayList<>();
+        for (T entity : entities) {
+            saved.add(save(entity));
+        }
+        return saved;
+    }
+
     /// ## 条件批量更新
     ///
     /// 生成一条 `update 实体 set ... where ...` 的 JPQL，一次命中所有匹配行：
