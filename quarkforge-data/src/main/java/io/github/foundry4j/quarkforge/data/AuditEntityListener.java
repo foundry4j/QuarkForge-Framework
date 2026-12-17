@@ -9,8 +9,8 @@ import jakarta.persistence.PostRemove;
 import jakarta.persistence.PostUpdate;
 import jakarta.persistence.PreRemove;
 import jakarta.persistence.PreUpdate;
-import org.hibernate.engine.spi.SessionImplementor;
-import org.hibernate.engine.spi.SharedSessionContractImplementor;
+import jakarta.transaction.Synchronization;
+import jakarta.transaction.TransactionSynchronizationRegistry;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
@@ -32,10 +32,12 @@ import java.util.WeakHashMap;
 /// - 更新：对比加载时快照，产出「价格 100 → 120」这类字段级差异
 /// - 硬删除：记录删除前的字段快照
 ///
-/// 事件先进入当前线程的待写队列，在**事务提交前**统一交给 [AuditSupport] 落库。
-/// 之所以不直接写入，是因为生命周期回调发生在 Hibernate flush 过程中，
-/// 此时再 persist 新实体会修改正在遍历的 ActionQueue，导致删除/新增动作丢失；
-/// 统一回写并 flush 可保证审计记录与业务数据处于同一事务。
+/// 事件先进入当前线程的待写队列，通过 JTA `Synchronization` 在**事务提交前**统一交给
+/// [AuditSupport] 落库，保证审计记录与业务数据处于同一事务。
+///
+/// 之所以延迟写入：JPA 生命周期回调发生在 Hibernate flush 过程中，Hibernate ORM 8 起
+/// 明确禁止在回调内调用任何 Session 方法（再入检查会抛 `IllegalStateException`），
+/// 因此不能直接在回调里 persist 审计实体。
 ///
 /// 具体落库由 [AuditSupport] 决定；引入 `quarkforge-audit` 后自动实现。
 /// 标注 [NotAudited] 的实体（如审计日志自身）会被跳过。
@@ -124,19 +126,28 @@ public class AuditEntityListener {
             return;
         }
         try {
-            SessionImplementor session = Panache.getEntityManager().unwrap(SessionImplementor.class);
-            session.getActionQueue().registerCallback(
-                    AuditEntityListener::writePending);
-            session.getActionQueue().registerCallback(
-                    (_, _) -> discardPending());
+            TransactionSynchronizationRegistry registry = Arc.container()
+                    .instance(TransactionSynchronizationRegistry.class).get();
+            registry.registerInterposedSynchronization(new Synchronization() {
+                @Override
+                public void beforeCompletion() {
+                    writePending();
+                }
+
+                @Override
+                public void afterCompletion(int status) {
+                    discardPending();
+                }
+            });
             REGISTERED.set(true);
         } catch (RuntimeException _) {
-            // 没有可用的 Hibernate Session 时退化为不审计，避免影响业务事务
+            // 没有可用事务（如事务外 flush）：放弃本次审计，避免线程队列泄漏
+            discardPending();
         }
     }
 
     /// 事务提交前：把排队的事件交给 [AuditSupport]，并立即 flush 让审计记录落库。
-    private static void writePending(SharedSessionContractImplementor session) {
+    private static void writePending() {
         List<PendingEvent> events = PENDING.get();
         if (events.isEmpty()) {
             return;
@@ -153,12 +164,10 @@ public class AuditEntityListener {
                 }
             }
         });
-
         // 审计记录是在回调中新增的，需要再 flush 一次才会真正写入数据库
-        session.flush();
+        Panache.getEntityManager().flush();
     }
 
-    /// 事务结束（成功或回滚）后清理线程队列，避免污染同一线程上的下一个事务。
     private static void discardPending() {
         PENDING.remove();
         REGISTERED.remove();

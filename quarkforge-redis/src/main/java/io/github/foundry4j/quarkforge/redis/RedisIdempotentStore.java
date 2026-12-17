@@ -4,8 +4,8 @@ import java.nio.charset.StandardCharsets;
 
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 import io.github.foundry4j.quarkforge.idempotency.IdempotentEntry;
 import io.github.foundry4j.quarkforge.idempotency.IdempotentStore;
 import io.quarkus.redis.datasource.RedisDataSource;
@@ -64,7 +64,7 @@ public class RedisIdempotentStore implements IdempotentStore {
     private String toJson(IdempotentEntry entry) {
         try {
             return objectMapper.writeValueAsString(entry);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("幂等条目序列化失败", e);
         }
     }

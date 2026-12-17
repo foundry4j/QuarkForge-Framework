@@ -3,7 +3,7 @@
 <img src="docs/logo.svg" alt="QuarkForge logo" align="right" width="128" height="128" />
 
 ![Java 27+](https://img.shields.io/badge/Java-27%2B-ED8B00?logo=openjdk&logoColor=white)
-[![Quarkus 3.40](https://img.shields.io/badge/Quarkus-3.40-blue)](https://img.shields.io/badge/Quarkus-3.40-blue)
+[![Quarkus 4.0](https://img.shields.io/badge/Quarkus-4.0-blue)](https://img.shields.io/badge/Quarkus-4.0-blue)
 [![Maven Central](https://img.shields.io/maven-central/v/io.github.foundry4j/quarkforge-core?logo=apachemaven&color=blue)](https://central.sonatype.com/artifact/io.github.foundry4j/quarkforge-core)
 [![Coverage](https://sonarcloud.io/api/project_badges/measure?project=foundry4j_QuarkForge&metric=coverage)](https://sonarcloud.io/summary/new_code?id=foundry4j_QuarkForge)
 [![CI](https://github.com/foundry4j/QuarkForge/actions/workflows/ci.yml/badge.svg)](https://github.com/foundry4j/QuarkForge/actions/workflows/ci.yml)
@@ -62,7 +62,7 @@ dependencyResolutionManagement {
 
 // build.gradle.kts
 dependencies {
-    implementation(platform("io.quarkus.platform:quarkus-bom:3.40.1.1"))
+    implementation(platform("io.quarkus.platform:quarkus-bom:4.0.2"))
     implementation(platform("io.github.foundry4j:quarkforge-bom:1.0.1"))
 
     implementation("io.github.foundry4j:quarkforge-web")
@@ -77,7 +77,7 @@ dependencies {
         <dependency>
             <groupId>io.quarkus.platform</groupId>
             <artifactId>quarkus-bom</artifactId>
-            <version>3.40.1.1</version>
+            <version>4.0.2</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -462,7 +462,7 @@ Defaults are `migrate-at-start=true` and `baseline-on-migrate=true`; override th
 
 ### Job Scheduling (scheduler)
 
-Built on JobRunr 9 (native support for Quarkus 3.40 LTS). It runs locally with zero configuration, and adding a database automatically turns it into a distributed scheduler.
+Built on JobRunr 9. The extension targets Quarkus 3.x, so this module also brings Jackson 2 (Jackson 3 is Quarkus 4 default) to keep JobRunr working. It runs locally with zero configuration, and adding a database automatically turns it into a distributed scheduler.
 
 ```java
 @Inject SchedulerService scheduler;
@@ -1054,7 +1054,7 @@ while (projectionRunner.catchUp(projection, 200) == 200) { }
 
 gRPC-based communication foundation for inter-service calls, built on `quarkus-grpc`. Service definitions live in `src/main/proto`; the Quarkus build generates blocking, async and Mutiny stubs.
 
-**Server side**: implement the generated `*ImplBase` (or the Mutiny service interface) as a CDI bean annotated `@GrpcService` + `@Singleton`; it is exposed on the gRPC port (default 9000):
+**Server side**: implement the generated `*ImplBase` (or the Mutiny service interface) as a CDI bean annotated `@GrpcService` + `@Singleton`. Since Quarkus 4 gRPC runs on the main HTTP server, it is served on the HTTP port (default 8080); there is no separate gRPC port:
 
 ```java
 @GrpcService
@@ -1081,7 +1081,8 @@ OrderGrpc.OrderBlockingStub orderStub;
 
 ```properties
 quarkus.grpc.clients.order.host=order-service
-quarkus.grpc.clients.order.port=9000
+quarkus.grpc.clients.order.port=8080          # the remote service's HTTP port (8443 when TLS is enabled)
+quarkus.grpc.clients.order.plain-text=true    # drop this when the remote server uses TLS
 ```
 
 **Unified error mapping**: a server-side `BizException` is converted to the matching gRPC status by its HTTP-aligned code segment (40400 → NOT_FOUND, 40100 → UNAUTHENTICATED, 42900 → RESOURCE_EXHAUSTED, …), with the original numeric code carried in the `x-error-code` trailer. Clients recover it with [RpcErrors](quarkforge-rpc/src/main/java/io/github/foundry4j/quarkforge/rpc/RpcErrors.java):

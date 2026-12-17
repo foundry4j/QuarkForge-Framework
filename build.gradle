@@ -2,11 +2,11 @@ plugins {
     id 'jacoco'
     id 'org.sonarqube' version '7.5.0.8588'
     id 'com.vanniktech.maven.publish' version '0.37.0' apply false
-    id 'io.quarkus' version '3.40.1.1' apply false
+    id 'io.quarkus' version '4.0.2' apply false
 }
 
 ext {
-    quarkusPlatform = '3.40.1.1'
+    quarkusPlatform = '4.0.2'
     quarkusBom      = "io.quarkus.platform:quarkus-bom:${quarkusPlatform}"
     mapstructVer    = '1.6.3'
     fesodVer        = '2.1.0-incubating'

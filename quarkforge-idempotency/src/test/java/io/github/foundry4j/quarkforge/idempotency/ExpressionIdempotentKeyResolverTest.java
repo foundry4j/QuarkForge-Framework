@@ -9,7 +9,7 @@ import java.util.Map;
 import jakarta.interceptor.InvocationContext;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 
 /// ## ExpressionIdempotentKeyResolverTest
 /// 验证默认键解析器对 `#参数名`、`#p0`、`.字段` 链以及默认序列化键的处理。

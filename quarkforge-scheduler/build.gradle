@@ -3,5 +3,9 @@ dependencies {
     api 'io.quarkus:quarkus-arc'
     api 'io.quarkus:quarkus-jackson'
     api 'org.jobrunr:quarkus-jobrunr:9.0.1'
+    // JobRunr 9.x 仍基于 Jackson 2；Quarkus 4 默认只带 Jackson 3，
+    // 需要显式补上 Jackson 2 databind（与 Jackson 3 的包名不冲突）
+    implementation 'com.fasterxml.jackson.core:jackson-databind:2.21.10'
+    implementation 'com.fasterxml.jackson.datatype:jackson-datatype-jsr310:2.21.10'
     testImplementation 'io.quarkus:quarkus-jdbc-h2'
 }

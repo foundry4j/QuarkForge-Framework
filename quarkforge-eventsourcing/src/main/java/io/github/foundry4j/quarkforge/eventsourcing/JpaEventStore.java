@@ -1,7 +1,7 @@
 package io.github.foundry4j.quarkforge.eventsourcing;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.persistence.PersistenceException;
@@ -89,7 +89,7 @@ public class JpaEventStore implements EventStore {
     private String serialize(DomainEvent event) {
         try {
             return objectMapper.writeValueAsString(event);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("事件序列化失败: " + event.getClass().getName(), e);
         }
     }
@@ -98,7 +98,7 @@ public class JpaEventStore implements EventStore {
         try {
             Class<?> type = Class.forName(eventType);
             return (DomainEvent) objectMapper.readValue(payload, type);
-        } catch (ClassNotFoundException | JsonProcessingException e) {
+        } catch (ClassNotFoundException | JacksonException e) {
             throw new IllegalStateException("事件反序列化失败: " + eventType, e);
         }
     }

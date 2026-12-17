@@ -1,7 +1,7 @@
 package io.github.foundry4j.quarkforge.audit;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 import io.github.foundry4j.quarkforge.security.SecurityAuditEvent;
 import io.quarkus.hibernate.orm.panache.Panache;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -53,7 +53,7 @@ public class SecurityAuditWriter {
         }
         try {
             return objectMapper.writeValueAsString(Map.of("detail", detail));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return detail;
         }
     }

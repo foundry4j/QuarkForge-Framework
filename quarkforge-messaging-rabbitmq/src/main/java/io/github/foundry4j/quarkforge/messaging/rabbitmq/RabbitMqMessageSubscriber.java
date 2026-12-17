@@ -4,7 +4,6 @@ import io.github.foundry4j.quarkforge.messaging.MessageEnvelope;
 import io.github.foundry4j.quarkforge.messaging.MessageRetryPolicy;
 import io.github.foundry4j.quarkforge.messaging.MessageRetrySupport;
 import io.github.foundry4j.quarkforge.messaging.MessageSubscriber;
-import io.vertx.core.CompositeFuture;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
@@ -125,7 +124,7 @@ public class RabbitMqMessageSubscriber implements MessageSubscriber {
 
     @SuppressWarnings("rawtypes")
     private Future<Void> startConsumers(String queue, String topic, Consumer<MessageEnvelope> handler) {
-        List<Future> started = new ArrayList<>();
+        List<Future<?>> started = new ArrayList<>();
         for (int i = 0; i < Math.max(1, concurrency); i++) {
             started.add(client.basicConsumer(queue, new QueueOptions().setAutoAck(false))
                     .map(consumer -> {
@@ -133,7 +132,7 @@ public class RabbitMqMessageSubscriber implements MessageSubscriber {
                         return null;
                     }));
         }
-        return CompositeFuture.all(started).mapEmpty();
+        return Future.all(started).mapEmpty();
     }
 
     private void handle(String topic, String queue, RabbitMQMessage delivery, Consumer<MessageEnvelope> handler) {

@@ -2,7 +2,7 @@ package io.github.foundry4j.quarkforge.crypto;
 
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import io.quarkus.test.junit.QuarkusTest;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;

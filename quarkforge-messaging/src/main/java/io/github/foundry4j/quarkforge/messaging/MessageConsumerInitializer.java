@@ -1,7 +1,7 @@
 package io.github.foundry4j.quarkforge.messaging;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.context.spi.CreationalContext;
@@ -117,7 +117,7 @@ public class MessageConsumerInitializer {
         }
         try {
             return objectMapper.readValue(json, payloadType);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalArgumentException("消息负载反序列化失败: " + payloadType.getName(), e);
         }
     }

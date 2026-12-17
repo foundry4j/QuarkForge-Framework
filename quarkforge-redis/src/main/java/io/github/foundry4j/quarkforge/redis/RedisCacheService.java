@@ -1,7 +1,7 @@
 package io.github.foundry4j.quarkforge.redis;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 import io.github.foundry4j.quarkforge.cache.TtlJitter;
 import io.quarkus.redis.datasource.RedisDataSource;
 import io.quarkus.redis.datasource.keys.KeyCommands;
@@ -53,7 +53,7 @@ public class RedisCacheService {
         }
         try {
             return objectMapper.readValue(json, type);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("缓存内容反序列化失败: " + key, e);
         }
     }
@@ -79,7 +79,7 @@ public class RedisCacheService {
     private <T> String toJson(T value) {
         try {
             return objectMapper.writeValueAsString(value);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("缓存内容序列化失败", e);
         }
     }

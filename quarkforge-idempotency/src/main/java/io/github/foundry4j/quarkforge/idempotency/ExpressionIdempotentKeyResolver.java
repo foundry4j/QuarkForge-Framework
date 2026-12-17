@@ -1,8 +1,8 @@
 package io.github.foundry4j.quarkforge.idempotency;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -107,7 +107,7 @@ public class ExpressionIdempotentKeyResolver implements IdempotentKeyResolver {
     private String defaultKeyMaterial(Method method, Object[] args) {
         try {
             return objectMapper.writeValueAsString(Arrays.asList(args));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return Arrays.deepHashCode(args) + "";
         }
     }

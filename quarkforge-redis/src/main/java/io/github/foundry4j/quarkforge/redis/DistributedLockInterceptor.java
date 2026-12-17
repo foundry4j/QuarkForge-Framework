@@ -1,6 +1,6 @@
 package io.github.foundry4j.quarkforge.redis;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import io.github.foundry4j.quarkforge.core.api.CommonErrorCode;
 import io.github.foundry4j.quarkforge.core.exception.BizException;
 import jakarta.annotation.Priority;

@@ -1,7 +1,7 @@
 package io.github.foundry4j.quarkforge.auth;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import io.github.foundry4j.quarkforge.auth.entity.RefreshTokenRepository;
 import io.github.foundry4j.quarkforge.auth.service.AuthService;
 import io.github.foundry4j.quarkforge.core.api.CommonErrorCode;

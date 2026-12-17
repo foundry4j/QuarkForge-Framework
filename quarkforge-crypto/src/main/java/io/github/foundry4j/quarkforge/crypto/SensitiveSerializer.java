@@ -1,17 +1,16 @@
 package io.github.foundry4j.quarkforge.crypto;
 
-import java.io.IOException;
-
-import com.fasterxml.jackson.core.JsonGenerator;
-import com.fasterxml.jackson.databind.BeanProperty;
-import com.fasterxml.jackson.databind.JsonMappingException;
-import com.fasterxml.jackson.databind.JsonSerializer;
-import com.fasterxml.jackson.databind.SerializerProvider;
-import com.fasterxml.jackson.databind.ser.ContextualSerializer;
+import tools.jackson.core.JsonGenerator;
+import tools.jackson.databind.BeanProperty;
+import tools.jackson.databind.SerializationContext;
+import tools.jackson.databind.ValueSerializer;
 
 /// ## SensitiveSerializer
 /// 读取字段上的 [Sensitive] 配置并按 [SensitiveType] 输出脱敏后的字符串。
-public class SensitiveSerializer extends JsonSerializer<String> implements ContextualSerializer {
+///
+/// Jackson 3 将 `JsonSerializer` 改名为 [ValueSerializer]，`SerializerProvider`
+/// 改为 [SerializationContext]，上下文感知能力也并入 `createContextual`。
+public class SensitiveSerializer extends ValueSerializer<String> {
 
     private final SensitiveType type;
 
@@ -24,13 +23,12 @@ public class SensitiveSerializer extends JsonSerializer<String> implements Conte
     }
 
     @Override
-    public void serialize(String value, JsonGenerator gen, SerializerProvider serializers) throws IOException {
+    public void serialize(String value, JsonGenerator gen, SerializationContext context) {
         gen.writeString(Masking.mask(value, type));
     }
 
     @Override
-    public JsonSerializer<?> createContextual(SerializerProvider prov, BeanProperty property)
-            throws JsonMappingException {
+    public ValueSerializer<?> createContextual(SerializationContext context, BeanProperty property) {
         Sensitive annotation = property == null ? null : property.getAnnotation(Sensitive.class);
         if (annotation == null && property != null) {
             annotation = property.getContextAnnotation(Sensitive.class);

@@ -1,7 +1,7 @@
 package io.github.foundry4j.quarkforge.outbox;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 import io.github.foundry4j.quarkforge.messaging.MessageEnvelope;
 import io.github.foundry4j.quarkforge.messaging.MessagePublisher;
 import io.quarkus.scheduler.Scheduled;

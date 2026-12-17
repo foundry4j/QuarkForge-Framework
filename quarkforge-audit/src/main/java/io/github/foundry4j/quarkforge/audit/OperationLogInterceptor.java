@@ -1,6 +1,6 @@
 package io.github.foundry4j.quarkforge.audit;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import io.github.foundry4j.quarkforge.core.context.HttpRequestContext;
 import io.quarkus.logging.Log;
 import jakarta.annotation.Priority;

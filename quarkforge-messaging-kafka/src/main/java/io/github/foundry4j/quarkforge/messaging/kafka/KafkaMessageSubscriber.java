@@ -5,7 +5,6 @@ import io.github.foundry4j.quarkforge.messaging.MessagePublisher;
 import io.github.foundry4j.quarkforge.messaging.MessageRetryPolicy;
 import io.github.foundry4j.quarkforge.messaging.MessageRetrySupport;
 import io.github.foundry4j.quarkforge.messaging.MessageSubscriber;
-import io.vertx.core.CompositeFuture;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.kafka.client.consumer.KafkaConsumer;
@@ -104,14 +103,14 @@ public class KafkaMessageSubscriber implements MessageSubscriber {
     @Override
     @SuppressWarnings("rawtypes")
     public CompletionStage<Void> subscribe(String topic, Consumer<MessageEnvelope> handler) {
-        List<Future> subscriptions = new ArrayList<>();
+        List<Future<?>> subscriptions = new ArrayList<>();
         for (int i = 0; i < Math.max(1, concurrency); i++) {
             KafkaConsumer<String, String> consumer = KafkaConsumer.create(vertx, consumerConfig());
             consumers.add(consumer);
             consumer.handler(record -> handle(topic, record, handler, consumer));
             subscriptions.add(consumer.subscribe(topic));
         }
-        return CompositeFuture.all(subscriptions).<Void>mapEmpty().toCompletionStage();
+        return Future.all(subscriptions).<Void>mapEmpty().toCompletionStage();
     }
 
     private Map<String, String> consumerConfig() {
