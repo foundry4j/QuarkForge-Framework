@@ -8,6 +8,7 @@ import io.github.foundry4j.quarkforge.auth.password.PasswordEncoder;
 import io.github.foundry4j.quarkforge.core.api.CommonErrorCode;
 import io.github.foundry4j.quarkforge.core.exception.BizException;
 import io.github.foundry4j.quarkforge.security.JwtTokenService;
+import io.github.foundry4j.quarkforge.security.LoginAttemptStore;
 import io.github.foundry4j.quarkforge.security.SecurityAuditEvent;
 import io.github.foundry4j.quarkforge.security.TokenBlacklist;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -21,6 +22,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Base64;
@@ -34,12 +36,18 @@ import java.util.HexFormat;
 /// - 访问令牌沿用 [JwtTokenService] 的签发规则（`sub`/`upn`/`groups`/`perms`）；
 /// - 刷新令牌为 32 字节随机值，数据库只保存 SHA-256 哈希；
 /// - 刷新即轮换：旧令牌吊销、签发新令牌；已吊销令牌被再次使用会吊销该用户全部令牌；
-/// - 注销为幂等操作，未知令牌不报错。
+/// - 注销为幂等操作，未知令牌不报错；
+/// - 登录失败在统计窗口内累计，达到阈值后临时锁定账号，期间即使密码正确也会被拒绝，
+///   返回 `TOO_MANY_REQUESTS`（429）；锁定到期或登录成功后清零。
 ///
 /// | 配置 | 默认值 | 说明 |
 /// |------|--------|------|
 /// | `quarkforge.auth.refresh-token.ttl-days` | `30` | 刷新令牌有效期（天） |
 /// | `quarkforge.jwt.ttl-minutes` | `120` | 访问令牌有效期（分钟） |
+/// | `quarkforge.auth.lockout.enabled` | `true` | 登录失败锁定开关 |
+/// | `quarkforge.auth.lockout.max-failures` | `5` | 触发锁定的失败次数 |
+/// | `quarkforge.auth.lockout.duration` | `PT15M` | 临时锁定时长 |
+/// | `quarkforge.auth.lockout.failure-window` | `PT15M` | 失败计数统计窗口 |
 @ApplicationScoped
 public class AuthService {
 
@@ -58,6 +66,9 @@ public class AuthService {
     TokenBlacklist tokenBlacklist;
 
     @Inject
+    LoginAttemptStore loginAttempts;
+
+    @Inject
     Event<SecurityAuditEvent> auditEvents;
 
     @Inject
@@ -69,20 +80,42 @@ public class AuthService {
     @ConfigProperty(name = "quarkforge.jwt.ttl-minutes", defaultValue = "120")
     long accessTtlMinutes;
 
+    @ConfigProperty(name = "quarkforge.auth.lockout.enabled", defaultValue = "true")
+    boolean lockoutEnabled;
+
+    @ConfigProperty(name = "quarkforge.auth.lockout.max-failures", defaultValue = "5")
+    int lockoutMaxFailures;
+
+    @ConfigProperty(name = "quarkforge.auth.lockout.duration", defaultValue = "PT15M")
+    Duration lockoutDuration;
+
     /// 用户名密码登录，成功返回新的访问令牌与刷新令牌；成功与失败都会发布安全审计事件。
+    ///
+    /// 登录失败会累计次数，达到阈值后临时锁定；锁定期间即使密码正确也直接拒绝。
     @Transactional
     public TokenPair login(String username, String password) {
         try {
             if (username == null || username.isBlank() || password == null || password.isEmpty()) {
                 throw new BizException(CommonErrorCode.PARAM_ERROR, "用户名和密码不能为空");
             }
-            UserAccount account = accounts().findByUsername(username)
-                    .orElseThrow(this::badCredentials);
+            if (lockoutActive()) {
+                long remaining = loginAttempts.lockedSecondsRemaining(username);
+                if (remaining > 0) {
+                    throw locked(remaining);
+                }
+            }
+            UserAccount account = accounts().findByUsername(username).orElse(null);
+            if (account == null) {
+                throw onCredentialFailure(username, badCredentials());
+            }
             if (!passwordEncoder.matches(password, account.encodedPassword())) {
-                throw badCredentials();
+                throw onCredentialFailure(username, badCredentials());
             }
             if (!account.enabled()) {
                 throw new BizException(CommonErrorCode.UNAUTHORIZED, "账号已禁用");
+            }
+            if (lockoutActive()) {
+                loginAttempts.reset(username);
             }
             TokenPair pair = issue(account);
             auditEvents.fire(SecurityAuditEvent.loginSuccess(account.id(), account.username()));
@@ -183,6 +216,33 @@ public class AuthService {
                     "未提供 UserAccountProvider 实现，无法完成认证");
         }
         return providers.get();
+    }
+
+    private boolean lockoutActive() {
+        return lockoutEnabled && lockoutMaxFailures > 0
+                && !lockoutDuration.isZero() && !lockoutDuration.isNegative();
+    }
+
+    /// 记录一次凭证错误；达到阈值时临时锁定，并返回锁定异常。
+    private BizException onCredentialFailure(String username, BizException failure) {
+        if (!lockoutActive()) {
+            return failure;
+        }
+        int failures = loginAttempts.recordFailure(username);
+        if (failures >= lockoutMaxFailures) {
+            loginAttempts.lock(username, lockoutDuration);
+            return locked(ceilSeconds(lockoutDuration));
+        }
+        return failure;
+    }
+
+    private BizException locked(long remainingSeconds) {
+        return new BizException(CommonErrorCode.TOO_MANY_REQUESTS,
+                "登录失败次数过多，账号已锁定，请 " + remainingSeconds + " 秒后重试");
+    }
+
+    private static long ceilSeconds(Duration duration) {
+        return (duration.toMillis() + 999) / 1000;
     }
 
     private BizException badCredentials() {

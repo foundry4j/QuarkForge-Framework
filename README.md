@@ -26,8 +26,8 @@ A modular rapid microservice development framework based on Quarkus, with built-
 | `quarkforge-dict` | Dictionary & metadata | Multi-tenant dict types/items, cached lookups, value→label translation, hierarchical dictionaries via `parentValue` |
 | `quarkforge-excel` | Excel / CSV import & export | Streaming xlsx/CSV reading, row-level validation with error rows, Apache Fesod streaming export, async export tasks with progress polling and downloads, downloadable import error reports, REST upload/download helpers |
 | `quarkforge-migration` | Database migration | Flyway starter that automatically runs versioned scripts under `db/migration` at application startup |
-| `quarkforge-security` | Security & authentication | `JwtTokenService` token issuance (jti, roles + `perms` permission claims), `TokenBlacklist` SPI (jti and user-level revocation enforced by a security identity augmentor), `AuthContext` current-user resolution, `@RequiresRole`/`@RequiresPermission` RBAC annotations with ANY/ALL semantics, `LoginUser` |
-| `quarkforge-auth` | Password login | `PasswordEncoder` (BCrypt default / Argon2 optional), login, rotating refresh tokens stored as SHA-256 hashes, refresh/logout endpoints |
+| `quarkforge-security` | Security & authentication | `JwtTokenService` token issuance (jti, roles + `perms` permission claims), `TokenBlacklist` SPI (jti and user-level revocation enforced by a security identity augmentor), `LoginAttemptStore` SPI (login failure counting and temporary lockout, in-memory default with Redis override), `AuthContext` current-user resolution, `@RequiresRole`/`@RequiresPermission` RBAC annotations with ANY/ALL semantics, `LoginUser` |
+| `quarkforge-auth` | Password login | `PasswordEncoder` (BCrypt default / Argon2 optional), login with failure lockout, rotating refresh tokens stored as SHA-256 hashes, refresh/logout endpoints |
 | `quarkforge-ratelimit` | Rate limiting | `@RateLimit` annotation, fixed-window / sliding-window / token-bucket algorithms, `X-RateLimit-*` and `Retry-After` response headers, in-memory default with Redis distributed override, `RateLimiter` SPI |
 | `quarkforge-degrade` | Fault tolerance | SmallRye FT `@Retry`/`@CircuitBreaker`/`@Timeout`/`@Bulkhead`/`@Fallback`, circuit-open/timeout/bulkhead exceptions mapped to unified `Result` (503/504) |
 | `quarkforge-idempotency` | Idempotency | `@Idempotent` annotation, expression-based idempotency keys, cached result replay, `@IdempotentConsumer` deduplication for message consumers, `IdempotentStore` SPI (in-memory default / Redis auto-takeover) |
@@ -840,6 +840,10 @@ public class DbUserAccountProvider implements UserAccountProvider {
 ```properties
 quarkforge.auth.password.algorithm=bcrypt       # or argon2
 quarkforge.auth.refresh-token.ttl-days=30
+quarkforge.auth.lockout.enabled=true            # disable login failure lockout if needed
+quarkforge.auth.lockout.max-failures=5
+quarkforge.auth.lockout.duration=PT15M
+quarkforge.auth.lockout.failure-window=PT15M
 smallrye.jwt.sign.key={"kty":"oct","k":"...","alg":"HS256"}   # PEM or JWK
 ```
 
@@ -847,6 +851,8 @@ smallrye.jwt.sign.key={"kty":"oct","k":"...","alg":"HS256"}   # PEM or JWK
 - Every refresh rotates the token and revokes the old one; reusing an already revoked token is treated as leakage and revokes all tokens of that user
 - Logout revokes the refresh token and blacklists the current access token's `jti`, so the access token stops working immediately
 - `AuthService.revokeAllTokens(userId)` invalidates every access token issued before the call and revokes all refresh tokens; call it after password changes or account bans
+- Failed logins are counted per username (unknown users included) within `failure-window`; reaching `max-failures` temporarily locks the account for `duration`, and logins during the lockout are rejected with `429 TOO_MANY_REQUESTS` even with the correct password; a successful login or lock expiry resets the counter
+- `LoginAttemptStore` is pluggable: in-memory by default (single instance), automatically replaced by the Redis implementation when `quarkforge-redis` is present
 - Passwords are verified by hash prefix, so switching the default algorithm keeps existing BCrypt passwords working
 - BCrypt works out of the box; Argon2 requires adding `org.bouncycastle:bcprov-jdk18on` to the application
 
